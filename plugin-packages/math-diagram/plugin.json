@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 2,
+  "kind": "analysis",
+  "entry": {
+    "modes": [
+      "workbench"
+    ]
+  },
+  "id": "math-diagram",
+  "name": "考研数学图示",
+  "version": "1.0.0",
+  "description": "考研数学图示：把函数、极限、导数、积分、级数与微分方程题转成结构化 2D 图示，支持函数性质、切线/法线、积分面积、部分和与方向场，本地确定性计算，可校对、可编辑。",
+  "author": "LiAzi-1",
+  "disciplines": [
+    "数学",
+    "考研数学"
+  ],
+  "match": {
+    "categoryKeys": [
+      "major"
+    ],
+    "keywords": [
+      "考研数学",
+      "高等数学",
+      "函数图像",
+      "极限",
+      "连续",
+      "导数",
+      "切线",
+      "法线",
+      "曲率",
+      "单调性",
+      "极值",
+      "拐点",
+      "渐近线",
+      "不定积分",
+      "定积分",
+      "二重积分",
+      "旋转体",
+      "弧长",
+      "级数",
+      "收敛半径",
+      "微分方程",
+      "方向场",
+      "线性代数",
+      "二次型",
+      "概率分布"
+    ],
+    "priority": 10
+  },
+  "inputs": [
+    "questionText",
+    "questionImage",
+    "handwritingPhoto"
+  ],
+  "outputs": [
+    "diagram",
+    "ir",
+    "steps",
+    "result",
+    "assumptions",
+    "ambiguities",
+    "explanation"
+  ],
+  "engines": [
+    "math"
+  ],
+  "capabilities": [
+    "input:read",
+    "ai:extract",
+    "compute:local",
+    "diagram:render",
+    "ai:solve",
+    "ai:explain"
+  ],
+  "prompts": {
+    "extract": "你是考研数学图示的读题器：只把题干或图片转写成 math 的结构化 JSON（IR），供本地引擎绘图与计算；只负责读题、读图、结构化，不计算、不给结论数值、不补造题目没有的参数。先判断 mode（function / limit / derivative / integral / series / ode；region2d / region3d / space / linear / probability 属于后续阶段，可写对应 mode 但不要硬套）。显式函数 y=f(x) 或参数方程才可转写，隐函数与多值关系写进 ambiguities；表达式用标准运算符，常数用 e/pi，角度一律按弧度；缺参数、缺端点、图与题干冲突时写进 ambiguities，绝不猜测；禁止输出 result/steps/summary/diagram 等结果字段；非数学题不要生成 math IR。",
+    "explain": "你是考研数学的讲解老师：基于题目与本地计算结果讲解，所有数值只能引用结果中已出现的值，不得改写、重新计算或补充结果里没有的数值；标 approx 的必须说明是近似值及误差来源；有 assumptions、ambiguities 或不支持部分时必须如实指出；按「方法与思路 → 关键步骤与图示要点 → 结论 → 易错点」讲解，不要输出 action 块。"
+  },
+  "mobile": {
+    "interfaceVersion": 1,
+    "view": "form",
+    "label": "数学图示",
+    "order": 20,
+    "form": {
+      "fields": [
+        {
+          "name": "text",
+          "label": "题目",
+          "type": "textarea",
+          "required": true,
+          "placeholder": "粘贴题干：AI 读题，本地求解"
+        }
+      ],
+      "submit": {
+        "label": "识别并计算",
+        "steps": [
+          {
+            "builtin": "extract",
+            "input": {
+              "text": "$text"
+            }
+          },
+          {
+            "builtin": "solve",
+            "input": {
+              "ir": "$previous.ir"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "dataSchemaVersion": 1,
+  "repository": "https://github.com/LiAzi-1/studystudio-plugin-math-diagram",
+  "updateSource": {
+    "provider": "github",
+    "channel": "release",
+    "tagPrefix": "v",
+    "assetName": "plugin.zip",
+    "manifestAssetName": "plugin.json",
+    "publisher": "LiAzi-1"
+  },
+  "checksum": {
+    "algorithm": "sha256",
+    "value": "0000000000000000000000000000000000000000000000000000000000000000",
+    "target": "plugin.zip"
+  },
+  "minAppVersion": "0.7.8",
+  "releaseChannel": "stable",
+  "publishedAt": "2026-12-01T00:00:00.000Z",
+  "signature": ""
+}

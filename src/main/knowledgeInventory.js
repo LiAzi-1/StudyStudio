@@ -180,9 +180,8 @@ function splitChapterBatches(text, maxChars = DEFAULT_BATCH_CHARS) {
   return batches.filter((batch) => String(batch.text || '').trim());
 }
 
-/** 从模型输出里提取 JSON 对象：兼容 NDJSON、JSON 数组、代码块包裹和末尾被截断 */
-function extractJsonObjects(raw) {
-  const text = String(raw || '').replace(/```json/gi, '').replace(/```/g, '');
+/** 扫描完整的 {...} 对象，返回对象列表和末尾未闭合的残留片段 */
+function scanObjects(text) {
   const objects = [];
   let depth = 0;
   let start = -1;
@@ -226,7 +225,82 @@ function extractJsonObjects(raw) {
       }
     }
   }
-  return objects.flatMap((item) => (Array.isArray(item?.entries) ? item.entries : (Array.isArray(item?.items) ? item.items : [item])));
+  return { objects, tail: start >= 0 ? text.slice(start) : '' };
+}
+
+/** 补齐未闭合的字符串 / 括号，并去掉尾部多余逗号 */
+function balanceJson(text) {
+  let curly = 0;
+  let square = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) { escaped = false; continue; }
+    if (inString && ch === '\\') { escaped = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === '{') curly += 1;
+    else if (ch === '}') curly = Math.max(0, curly - 1);
+    else if (ch === '[') square += 1;
+    else if (ch === ']') square = Math.max(0, square - 1);
+  }
+  let out = text;
+  if (inString) out += '"';
+  out = out.replace(/,\s*$/, '');
+  out += '}'.repeat(curly) + ']'.repeat(square);
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+/**
+ * 抢救被输出上限截断的最后一个对象（DEF-016）：
+ *   ① 补引号 / 补括号；② 失败时按逗号回退截掉不完整字段；③ 仍失败返回不可恢复标记。
+ */
+function salvageJsonObjects(tail) {
+  const text = String(tail || '').trim();
+  if (!text) return { object: null, unrecoverable: false, preview: '' };
+  if (!text.startsWith('{')) return { object: null, unrecoverable: true, preview: text.slice(0, 120) };
+  try {
+    const parsed = JSON.parse(balanceJson(text));
+    return { object: parsed, unrecoverable: false, preview: '' };
+  } catch { /* 继续按逗号回退 */ }
+  let end = text.length;
+  for (let guard = 0; guard < 300; guard += 1) {
+    const cut = text.lastIndexOf(',', end - 1);
+    if (cut <= 0) break;
+    try {
+      const parsed = JSON.parse(balanceJson(text.slice(0, cut)));
+      return { object: parsed, unrecoverable: false, preview: '' };
+    } catch { /* 继续回退 */ }
+    end = cut;
+  }
+  return { object: null, unrecoverable: true, preview: text.slice(0, 120) };
+}
+
+/** 提取并附带截断抢救报告，供批次结果与界面展示 */
+function extractJsonObjectsWithReport(raw) {
+  const text = String(raw || '').replace(/```json/gi, '').replace(/```/g, '');
+  const { objects, tail } = scanObjects(text);
+  let recoveredLast = false;
+  let unrecoverable = false;
+  let preview = '';
+  if (tail) {
+    const salvaged = salvageJsonObjects(tail);
+    if (salvaged.object) {
+      objects.push(salvaged.object);
+      recoveredLast = true;
+    } else if (salvaged.unrecoverable) {
+      unrecoverable = true;
+      preview = salvaged.preview;
+    }
+  }
+  const entries = objects.flatMap((item) => (Array.isArray(item?.entries) ? item.entries : (Array.isArray(item?.items) ? item.items : [item])));
+  return { entries, recoveredLast, unrecoverable, preview };
+}
+
+/** 从模型输出里提取 JSON 对象：兼容 NDJSON、JSON 数组、代码块包裹和末尾被截断 */
+function extractJsonObjects(raw) {
+  return extractJsonObjectsWithReport(raw).entries;
 }
 
 function pickText(source, keys) {
@@ -324,11 +398,22 @@ async function requestBatchEntries({ system, user, settings, signal, maxTokens }
       content: '上一次输出因长度上限被截断。请从中断处继续输出剩余的 JSON 行；不要重复已经输出的条目，不要解释。',
     });
   }
-  const entries = dedupeEntries(extractJsonObjects(chunks.join('\n')).map(normalizeEntry).filter(Boolean));
+  const extracted = extractJsonObjectsWithReport(chunks.join('\n'));
+  const entries = dedupeEntries(extracted.entries.map(normalizeEntry).filter(Boolean));
   if (!entries.length) {
     throw new Error(`模型返回了内容但没有可解析的知识点（finish_reason=${finishReason || 'unknown'}）：${chunks.join('').slice(0, 300)}`);
   }
-  return { entries, truncated, finishReason, continuations: chunks.length - 1 };
+  return {
+    entries,
+    truncated,
+    finishReason,
+    continuations: chunks.length - 1,
+    salvage: {
+      recoveredLast: extracted.recoveredLast,
+      unrecoverable: extracted.unrecoverable,
+      preview: extracted.preview,
+    },
+  };
 }
 
 /** 429 / 5xx / 网络错误退避重试；重试信息通过 onRetry 同步给进度事件 */
@@ -1167,11 +1252,15 @@ async function generateKnowledgeInventory(options = {}) {
   // 删了就新建，绝不拿旧 id 去覆盖不存在的（或别人的）笔记。
   const existingNote = existing?.id ? database.getNote(existing.id) : null;
   const previousNoteMissing = Boolean(existing?.id) && !existingNote;
+  const existingTags = Array.isArray(existingNote?.tags) ? existingNote.tags : [];
+  const mergedTags = [...new Set([...existingTags, subject.name, '知识清单'].filter(Boolean))];
   const note = database.saveNote({
     id: existingNote?.id || undefined,
     title: `知识清单 · ${subject.name}`,
     content: normalized.text,
-    tags: [subject.name, '知识清单'],
+    tags: mergedTags,
+    // 生成清单不能取消用户置顶（DEF-005）
+    pinned: existingNote ? existingNote.pinned : 0,
     sourceType: 'subject',
     sourceId: subject.id,
     sourceLabel: sourceInfo.type === 'primary' ? '教材解析' : '补充资料',
@@ -1273,6 +1362,8 @@ module.exports = {
   prepareInventoryPlan,
   splitChapterBatches,
   extractJsonObjects,
+  extractJsonObjectsWithReport,
+  salvageJsonObjects,
   normalizeEntry,
   selectChapters,
   parseExistingBlocks,

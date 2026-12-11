@@ -3,13 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
     <title>StudyStudio · 考研智能学习空间</title>
     <script>
-      // 在首帧绘制前同步应用题目字体大小（仅缩放题目文字，通过设置 --question-font-scale 变量）
+      // 在首帧绘制前同步应用主题与题目字体大小，避免启动闪烁
       (function () {
+        try {
+          var theme = localStorage.getItem('openexam_theme');
+          document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+        } catch (e) {}
         try {
           var raw = localStorage.getItem('openexam_question_font_scale');
           if (raw) {

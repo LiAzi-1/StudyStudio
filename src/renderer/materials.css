@@ -1,17 +1,17 @@
 /* 资料管理页：与主应用同一套设计变量，轻量补充布局 */
 
 .materials-window {
-  --m-border: #e6e8ee;
-  --m-muted: #7a8194;
-  --m-text: #1f2430;
-  --m-primary: #4a5bd8;
-  --m-primary-soft: #eef0ff;
+  --m-border: var(--line);
+  --m-muted: var(--muted);
+  --m-text: var(--text);
+  --m-primary: var(--accent-strong);
+  --m-primary-soft: var(--accent-soft-bg);
   min-height: 100%;
   padding: 32px 40px 40px;
   box-sizing: border-box;
-  background: #f7f8fc;
+  background: var(--surface-soft);
   color: var(--m-text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-ui);
   font-size: 14px;
   line-height: 1.6;
 }
@@ -249,3 +249,91 @@
 }
 
 .materials-footer { color: #9aa1b3; font-size: 12px; text-align: center; padding: 4px 0 0; }
+
+.materials-back,
+.materials-progress,
+.materials-section,
+.materials-btn,
+.materials-primary-card,
+.materials-empty {
+  background: var(--surface-elevated);
+  border-color: var(--line);
+}
+
+.materials-badge,
+.materials-status {
+  background: var(--neutral-soft-bg);
+  color: var(--muted);
+}
+
+.materials-badge.is-primary {
+  background: var(--accent-soft-bg);
+  color: var(--accent-strong);
+}
+
+.materials-progress-bar,
+.materials-row-progress {
+  background: var(--surface-soft);
+}
+
+.materials-progress-bar > div {
+  background: linear-gradient(90deg, var(--accent), var(--success));
+}
+
+.materials-section.is-drop-active {
+  background: var(--accent-soft-bg);
+}
+
+.materials-empty {
+  border-color: var(--line);
+}
+
+.materials-footer,
+.materials-file-path {
+  color: var(--muted);
+}
+
+.materials-notice.is-ok,
+.materials-status.is-ready {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.materials-notice.is-error,
+.materials-status.is-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.materials-status.is-parsing,
+.materials-hint {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.materials-btn.is-primary {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.materials-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .materials-file-icon {
+  background: rgba(208, 72, 63, 0.2);
+}
+
+:root[data-theme="dark"] .materials-file-icon.is-small {
+  background: rgba(91, 108, 201, 0.22);
+  color: #a9b6ff;
+}
+
+:root[data-theme="dark"] .materials-drop-hint {
+  background: rgba(76, 195, 138, 0.12);
+  color: var(--accent);
+}
+
+:root[data-theme="dark"] .materials-progress-bar > div {
+  background: linear-gradient(90deg, var(--accent), var(--success));
+}

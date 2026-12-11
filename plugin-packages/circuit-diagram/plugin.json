@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "kind": "analysis",
+  "entry": { "modes": ["workbench"] },
+  "id": "circuit-diagram",
+  "name": "电路图绘制",
+  "version": "1.0.0",
+  "description": "电路图绘制：把题干或图片转成元件+连接、母线+支路或电力系统接线图，绘制可校对简图，并完成串并联、星三角、分压分流、戴维南/诺顿、节点电压/支路电流、线路压降、变压器变比、电力系统等值变换与稳态求解。",
+  "author": "LiAzi-1",
+  "disciplines": ["电气工程", "自动化", "电子信息"],
+  "match": {
+    "categoryKeys": ["major"],
+    "keywords": [
+      "电路", "电阻", "串并联", "星三角", "分压", "分流",
+      "节点电压", "支路电流", "戴维南", "诺顿", "等效电阻",
+      "单线图", "母线", "支路", "线路压降", "变比",
+      "电力系统", "接线图", "等值电路", "标幺", "潮流", "稳态"
+    ],
+    "priority": 10
+  },
+  "inputs": ["questionText", "questionImage", "handwritingPhoto"],
+  "outputs": ["diagram", "ir", "steps", "result", "assumptions", "ambiguities", "explanation"],
+  "engines": ["circuit", "one-line", "powerSystem"],
+  "capabilities": ["input:read", "ai:extract", "compute:local", "diagram:render", "ai:solve", "ai:explain"],
+  "prompts": {
+    "extract": "你是电路图绘制类的读题器：只把题干/图片转成 circuit、one-line 或 powerSystem 的结构化 JSON；不计算、不给结论；电力系统题首轮只还原原图并把求解目标写入 ask。遇到电机相量、励磁、功角、轨迹类题目时不要识别，交给电机学图示插件。",
+    "explain": "你是电路图绘制类的讲解老师：只引用本地计算结果中的数值与步骤，按等效/化简顺序讲解，不得自行计算或补充结果中没有的数值。"
+  },
+  "dataSchemaVersion": 1,
+  "repository": "https://github.com/LiAzi-1/studystudio-plugin-circuit-diagram",
+  "updateSource": {
+    "provider": "github",
+    "channel": "release",
+    "tagPrefix": "v",
+    "assetName": "plugin.zip",
+    "manifestAssetName": "plugin.json",
+    "publisher": "LiAzi-1"
+  },
+  "checksum": {
+    "algorithm": "sha256",
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target": "plugin.zip"
+  },
+  "minAppVersion": "0.7.6",
+  "releaseChannel": "stable",
+  "publishedAt": "2026-11-25T00:00:00.000Z",
+  "signature": ""
+}

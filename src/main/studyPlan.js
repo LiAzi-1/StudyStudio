@@ -579,26 +579,59 @@ function deleteTodoInstance(id) {
 }
 
 /**
- * 业务侧回写进度：刷题 / 背词 / 专业课主观题 / 记笔记 完成后调用，
- * 按 kind 给当天未完成的对应待办累加进度。
+ * 业务侧回写进度：刷题 / 背词 / 专业课主观题 / 记笔记 完成后调用。
+ * 一次业务只累加一条目标待办（DEF-013）：
+ *   ① 显式 hint.todoInstanceId（须属当天且未完成）
+ *   ② 模板匹配（templateId，或 config/target/meta 中的 subjectId / subCategory）
+ *   ③ 同 kind 中 sort 最小且未完成
  */
-function bumpTodoProgress(kind, amount = 1, dateStr = todayStr()) {
-  if (!TODO_KINDS.includes(kind) || !Number.isFinite(Number(amount))) return { updated: 0 };
-  const date = ensureDailyTodos(dateStr);
+function resolveTodoTarget(kind, hint = {}, date = todayStr()) {
   const rows = db
     .prepare(`
       SELECT * FROM todo_instances
       WHERE date = ? AND kind = ? AND status IN ('todo', 'doing')
-      ORDER BY sort ASC
+      ORDER BY sort ASC, created_at ASC
     `)
     .all(date, kind);
+  if (!rows.length) return null;
 
-  let updated = 0;
-  for (const row of rows) {
-    updateTodoInstance({ id: row.id, progress: (Number(row.progress) || 0) + Number(amount) });
-    updated += 1;
+  if (hint?.todoInstanceId) {
+    const explicit = rows.find((row) => row.id === hint.todoInstanceId);
+    if (explicit) return explicit;
   }
-  return { updated, date };
+
+  if (hint?.templateId) {
+    const byTemplate = rows.find((row) => row.template_id === hint.templateId);
+    if (byTemplate) return byTemplate;
+  }
+
+  const containsHint = (row) => {
+    const text = `${row.config || ''} ${row.target || ''} ${row.meta || ''}`;
+    if (hint?.subjectId && !text.includes(String(hint.subjectId))) return false;
+    if (hint?.subCategory && !text.includes(String(hint.subCategory))) return false;
+    return Boolean(hint?.subjectId || hint?.subCategory);
+  };
+  if (hint?.subjectId || hint?.subCategory) {
+    const matched = rows.find(containsHint);
+    if (matched) return matched;
+  }
+
+  return rows[0] || null;
+}
+
+function bumpTodoProgress(kind, amount = 1, hintOrDate = {}, maybeDate) {
+  if (!TODO_KINDS.includes(kind) || !Number.isFinite(Number(amount))) return { updated: 0 };
+  // 兼容旧调用：第三个参数可能是日期字符串
+  const hint = hintOrDate && typeof hintOrDate === 'object' ? hintOrDate : {};
+  const date = typeof hintOrDate === 'string' ? hintOrDate : (maybeDate || todayStr());
+  ensureDailyTodos(date);
+  const target = resolveTodoTarget(kind, hint, date);
+  if (!target) return { updated: 0, instanceId: null, date };
+  updateTodoInstance({
+    id: target.id,
+    progress: (Number(target.progress) || 0) + Number(amount),
+  });
+  return { updated: 1, instanceId: target.id, date };
 }
 
 /** 顺延过期待办到今天 */
@@ -724,29 +757,42 @@ function saveNote(input = {}) {
     || deriveNoteTitle(content);
 
   if (existing) {
-    // meta 不传就保留原值；显式传 null 才是清空（撤销整理时会用到）
-    const nextMeta = input.meta === undefined
-      ? (existing.meta ?? null)
-      : stringifyJSON(input.meta);
-    db.prepare(`
-      UPDATE notes
-      SET title = @title, content = @content, tags = @tags,
-          source_type = @sourceType, source_id = @sourceId, source_label = @sourceLabel,
-          subject_id = COALESCE(@subjectId, subject_id),
-          pinned = @pinned, meta = @meta, updated_at = CURRENT_TIMESTAMP
-      WHERE id = @id
-    `).run({
-      id: input.id,
-      title,
-      content,
-      tags: stringifyJSON(tags),
-      sourceType: input.sourceType || null,
-      sourceId: input.sourceId || null,
-      sourceLabel: input.sourceLabel || null,
-      subjectId: input.subjectId || null,
-      pinned: input.pinned ? 1 : 0,
-      meta: nextMeta,
-    });
+    // 字段存在性协议（DEF-005）：未传的字段一律保留，只有显式传 null / [] 才清空。
+    // 旧实现把 source_* 直接写传入值、pinned 用 truthy、tags 直接覆盖，
+    // 导致「只改正文」会顺带取消置顶、清空来源与标签。
+    const sets = ['title = @title', 'content = @content', 'updated_at = CURRENT_TIMESTAMP'];
+    const params = { id: input.id, title, content };
+    if (input.tags !== undefined) {
+      sets.push('tags = @tags');
+      params.tags = (input.tags === null || (Array.isArray(input.tags) && input.tags.length === 0))
+        ? null
+        : stringifyJSON(tags);
+    }
+    if (input.sourceType !== undefined) {
+      sets.push('source_type = @sourceType');
+      params.sourceType = input.sourceType ?? null;
+    }
+    if (input.sourceId !== undefined) {
+      sets.push('source_id = @sourceId');
+      params.sourceId = input.sourceId ?? null;
+    }
+    if (input.sourceLabel !== undefined) {
+      sets.push('source_label = @sourceLabel');
+      params.sourceLabel = input.sourceLabel ?? null;
+    }
+    if (input.subjectId !== undefined) {
+      sets.push('subject_id = @subjectId');
+      params.subjectId = input.subjectId ?? null;
+    }
+    if (input.pinned !== undefined) {
+      sets.push('pinned = @pinned');
+      params.pinned = input.pinned ? 1 : 0;
+    }
+    if (input.meta !== undefined) {
+      sets.push('meta = @meta');
+      params.meta = input.meta === null ? null : stringifyJSON(input.meta);
+    }
+    db.prepare(`UPDATE notes SET ${sets.join(', ')} WHERE id = @id`).run(params);
     return afterNoteWrite(input.id);
   }
 
@@ -777,27 +823,99 @@ function saveNote(input = {}) {
  * 都把正文同步进 subjects.knowledge_summary，避免两边长期分叉。
  */
 function afterNoteWrite(id) {
-  const note = mapNote(db.prepare('SELECT * FROM notes WHERE id = ?').get(id));
+  let note = mapNote(db.prepare('SELECT * FROM notes WHERE id = ?').get(id));
+  // 章节归类放在每次落库后执行：AI 助教写笔记、手动编辑、Obsidian 回流
+  // 都走 saveNote / updateNoteContent，不能只靠启动时的一次性迁移，
+  // 否则运行中新写的笔记会一直挂在「未归类」。
+  try {
+    note = applyNoteModule(note) || note;
+  } catch (error) {
+    console.warn('[Notes] 章节归类失败，笔记已保存:', error?.message || error);
+  }
+  let syncWarning = '';
   try {
     syncKnowledgeSummaryFromNote(note);
   } catch (error) {
-    // 同步失败不能影响笔记本身落库（下次保存或生成会再同步）
+    // 同步失败不能影响笔记本身落库（下次保存或生成会再同步），但要让界面知道
+    syncWarning = '知识清单同步失败，笔记已保存，下次保存会再同步';
     console.warn('[Notes] 同步知识清单到科目快照失败:', error?.message || error);
   }
-  return note;
+  return syncWarning ? { ...note, syncWarning } : note;
 }
 
-const INVENTORY_HEADING_RE = /^##\s*模块\s*\d+/m;
+/**
+ * 批量写笔记（DEF-022）：单事务、可选去重、返回明细。
+ * 任一写入失败整体回滚，避免「重试后前几篇已落库、又写一遍」。
+ */
+function saveBatchNotes(input = {}) {
+  const list = Array.isArray(input.notes)
+    ? input.notes.filter((note) => note && String(note.content || '').trim())
+    : [];
+  if (!list.length) throw new Error('没有可写入的笔记');
+  const subjectId = input.subjectId || null;
+  const dedupeKey = String(input.dedupeKey || '').trim();
+  const savedIds = [];
+  let deduped = 0;
+
+  const run = db.transaction(() => {
+    for (const note of list) {
+      const title = String(note.title || '').trim();
+      const content = String(note.content || '');
+      if (dedupeKey && title) {
+        const existing = db.prepare('SELECT id FROM notes WHERE title = ? AND content = ? LIMIT 1').get(title, content);
+        if (existing) {
+          deduped += 1;
+          continue;
+        }
+      }
+      const row = saveNote({
+        ...note,
+        subjectId: note.subjectId !== undefined ? note.subjectId : subjectId,
+      });
+      savedIds.push(row?.id || '');
+    }
+  });
+
+  try {
+    run();
+  } catch (error) {
+    const failure = new Error(`批量写入笔记失败，已整体回滚：${error?.message || error}`);
+    failure.code = 'NOTE_BATCH_FAILED';
+    failure.failed = list.length;
+    failure.saved = 0;
+    throw failure;
+  }
+
+  return {
+    saved: savedIds.length,
+    deduped,
+    failed: 0,
+    ids: savedIds,
+  };
+}
+
+const INVENTORY_HEADING_RE = /^##\s*模块\s*\d+/gm;
+const INVENTORY_PAGE_RANGE_RE = /第\s*\d+\s*[–—\-~～]\s*\d+\s*页/;
 
 /**
- * 只有「整本知识清单」笔记才算数：它由清单生成器写入，meta 带 chapters，
- * 正文以「## 模块N」开头；章节总结笔记虽然也带 kind=knowledge，但不应覆盖科目清单。
+ * 只有「整本知识清单」笔记才算数。判定以 meta 结构标识为准：
+ *   - meta.category / meta.kind 显式标为 inventory，或
+ *   - meta.chapters 非空（清单生成器写入的结构标记）。
+ * 正文「## 模块N」只作为历史旧清单缺少 meta 时的兜底，且必须同时满足
+ * 「至少两个模块标题」+「带页码范围」，避免手写笔记里出现一个「## 模块N」
+ * 就被当成整本科目清单、进而覆盖 subjects.knowledge_summary（数据污染）。
  */
 function isInventoryNote(note) {
   if (!note) return false;
   const meta = note.meta && typeof note.meta === 'object' ? note.meta : null;
-  if (meta && Array.isArray(meta.chapters) && meta.chapters.length) return true;
-  return INVENTORY_HEADING_RE.test(String(note.content || ''));
+  if (meta) {
+    if (meta.category === 'inventory' || meta.kind === 'inventory') return true;
+    if (Array.isArray(meta.chapters) && meta.chapters.length) return true;
+  }
+  const content = String(note.content || '');
+  const headings = content.match(INVENTORY_HEADING_RE);
+  if (!headings || headings.length < 2) return false;
+  return INVENTORY_PAGE_RANGE_RE.test(content);
 }
 
 function syncKnowledgeSummaryFromNote(noteOrId) {
@@ -944,17 +1062,168 @@ function matchNoteModule(note, modules) {
   return { moduleNo: best.moduleNo, module: best.module };
 }
 
+/** 该科目最新知识清单里的模块：笔记章节归类的唯一依据 */
+function inventoryModulesForSubject(subjectId) {
+  if (!subjectId) return [];
+  try {
+    const row = db.prepare(`
+      SELECT content FROM notes
+      WHERE subject_id = ? AND COALESCE(content, '') <> ''
+        AND (meta LIKE '%"chapters":[%' OR content LIKE '%## 模块%')
+      ORDER BY updated_at DESC
+      LIMIT 1
+    `).get(subjectId);
+    if (!row) return [];
+    return parseInventoryModules(row.content);
+  } catch (error) {
+    return [];
+  }
+}
+
+/**
+ * 动作里显式给出的分类是否可用：
+ * moduleNo 必须命中本科目清单模块；只给名称时按全名 → 包含匹配。
+ * 返回 null 表示显式分类无效，交给标题/正文自动匹配兜底。
+ */
+function resolveDeclaredModule(meta, modules) {
+  if (!Array.isArray(modules) || !modules.length) return null;
+  const no = Math.round(Number(meta?.moduleNo) || 0);
+  if (no > 0) {
+    const hit = modules.find((module) => module.no === no);
+    return hit ? { moduleNo: hit.no, module: hit.title } : null;
+  }
+  const name = String(meta?.module || '').trim();
+  if (!name) return null;
+  const exact = modules.find((module) => module.title === name);
+  if (exact) return { moduleNo: exact.no, module: exact.title };
+  const loose = modules.find((module) => (
+    module.title && (module.title.includes(name) || name.includes(module.title))
+  ));
+  return loose ? { moduleNo: loose.no, module: loose.title } : null;
+}
+
+/**
+ * 每次落库后归类：显式分类（AI 点名章节）优先，无效时按标题/正文自动匹配；
+ * 知识清单本身是整本入口，不挂章节。只补 meta 的 moduleNo / module，
+ * 不改正文、不改标签，避免覆盖用户已有分类与 DEF-005 字段协议。
+ */
+function applyNoteModule(note) {
+  if (!note) return note;
+  const category = noteCategoryOf(note);
+  const meta = note.meta && typeof note.meta === 'object' ? note.meta : null;
+  let next = { moduleNo: null, module: '' };
+  if (category !== 'inventory') {
+    if (meta && meta.moduleManual) {
+      // 用户手动指定了章节（含明确选「未归类」）：尊重手选，不再自动匹配，避免被模糊算法改回去
+      next = { moduleNo: meta.moduleNo ?? null, module: String(meta.module || '') };
+    } else {
+      const modules = inventoryModulesForSubject(note.subjectId);
+      next = resolveDeclaredModule(meta, modules) || matchNoteModule(note, modules);
+    }
+  }
+  const currentNo = meta?.moduleNo ?? null;
+  const currentName = String(meta?.module || '');
+  const nextNo = next.moduleNo ?? null;
+  const nextName = next.module || '';
+  if (currentNo === nextNo && currentName === nextName) return note;
+  const merged = { ...(meta || {}), moduleNo: nextNo, module: nextName };
+  db.prepare('UPDATE notes SET meta = ? WHERE id = ?').run(stringifyJSON(merged), note.id);
+  return mapNote(db.prepare('SELECT * FROM notes WHERE id = ?').get(note.id));
+}
+
+/**
+ * 单独调整已有笔记的章节归属（不改正文）。
+ * 用于 AI 助教「把这门笔记归到第 N 章 / 某个模块」：模块号必须真实存在，
+ * 否则把候选交回界面让用户重选，绝不静默写一个树上不存在的分类。
+ */
+function classifyNote(input = {}) {
+  const noteId = String(input.noteId || '').trim();
+  const titleQuery = String(input.titleQuery || '').trim();
+  const subjectId = String(input.subjectId || '').trim();
+  const brief = (note) => ({
+    id: note.id,
+    title: note.title || '未命名笔记',
+    subjectId: note.subjectId || null,
+    updatedAt: note.updatedAt || '',
+    chars: String(note.content || '').length,
+    category: noteCategoryOf(note),
+    moduleNo: note.meta?.moduleNo ?? null,
+    module: note.meta?.module || '',
+  });
+  let row = null;
+  if (noteId) row = db.prepare('SELECT * FROM notes WHERE id = ?').get(noteId);
+  if (!row && titleQuery) {
+    const params = { q: `%${titleQuery}%` };
+    let sql = 'SELECT * FROM notes WHERE title LIKE @q';
+    if (subjectId) { sql += ' AND subject_id = @subjectId'; params.subjectId = subjectId; }
+    sql += ' ORDER BY updated_at DESC LIMIT 20';
+    const rows = db.prepare(sql).all(params);
+    if (!rows.length) return { ok: false, message: `找不到标题含「${titleQuery}」的笔记，请确认是哪一篇。` };
+    const exact = rows.filter((item) => String(item.title || '').trim() === titleQuery);
+    if (rows.length > 1 && exact.length !== 1) {
+      return {
+        ok: false,
+        needsChoice: true,
+        message: `「${titleQuery}」匹配到 ${rows.length} 篇笔记，请选具体一篇。`,
+        candidates: rows.slice(0, 8).map((item) => brief(mapNote(item))),
+      };
+    }
+    row = exact.length === 1 ? exact[0] : rows[0];
+  }
+  if (!row) return { ok: false, message: '请提供要分类的笔记（noteId 或标题）。' };
+
+  const note = mapNote(row);
+  if (noteCategoryOf(note) === 'inventory' || isInventoryNote(note)) {
+    return { ok: false, message: '知识清单是整本科目的入口，不参与章节归类。' };
+  }
+  const modules = inventoryModulesForSubject(note.subjectId);
+  if (!modules.length) {
+    return {
+      ok: false,
+      message: note.subjectId
+        ? '该科目还没有知识清单模块，先在「科目」里上传教材并生成知识清单，再按章节归类。'
+        : '这篇笔记没有绑定科目，无法按章节归类。',
+    };
+  }
+  const wanted = Math.round(Number(input.moduleNo) || 0);
+  const wantedName = String(input.module || '').trim();
+  const target = resolveDeclaredModule({ moduleNo: wanted, module: wantedName }, modules);
+  if (!target) {
+    return {
+      ok: false,
+      needsChoice: true,
+      message: wanted > 0
+        ? `模块 ${wanted} 不在该科目知识清单里，请从下面模块中选一个。`
+        : `找不到模块「${wantedName || '未指定'}」，请从下面模块中选一个。`,
+      candidates: modules.map((module) => ({
+        id: `module:${module.no}`,
+        title: `${module.no}. ${module.title}`,
+        moduleNo: module.no,
+        module: module.title,
+      })),
+    };
+  }
+  const before = { moduleNo: note.meta?.moduleNo ?? null, module: note.meta?.module || '' };
+  const meta = { ...(note.meta || {}), moduleNo: target.moduleNo, module: target.module };
+  db.prepare('UPDATE notes SET meta = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+    .run(stringifyJSON(meta), note.id);
+  const saved = mapNote(db.prepare('SELECT * FROM notes WHERE id = ?').get(note.id));
+  return { ok: true, note: brief(saved), before, moduleNo: target.moduleNo, module: target.module };
+}
+
 /**
  * 一次性把存量笔记补上 category / moduleNo / module，并统一三类标签。
  * 幂等：已经对齐的笔记不会重复写库；不改正文、不删笔记。
  */
 function migrateNoteTree() {
   const all = db.prepare('SELECT * FROM notes').all().map(mapNote);
+  // 归类依据与写入时保持一致：按科目取最新知识清单正文解析模块。
+  // 旧实现只在清单笔记 meta.chapters 存在时才收集模块，历史清单缺这个标记时
+  // 整科都会被判「未归类」，与树上有模块列表的显示自相矛盾。
   const inventoryModules = new Map();
-  for (const note of all) {
-    if (note.subjectId && Array.isArray(note.meta?.chapters) && note.meta.chapters.length) {
-      inventoryModules.set(note.subjectId, parseInventoryModules(note.content));
-    }
+  for (const subjectId of new Set(all.map((note) => note.subjectId).filter(Boolean))) {
+    const modules = inventoryModulesForSubject(subjectId);
+    if (modules.length) inventoryModules.set(subjectId, modules);
   }
   let updated = 0;
   for (const note of all) {
@@ -1022,28 +1291,47 @@ function buildNoteTree(subjectList = []) {
   return {
     subjects: entries.map((entry) => {
       const categories = entry.notes.map((note) => ({ note, category: noteCategoryOf(note) }));
-      const inventory = categories
+      const inventoryNotes = categories
         .filter((item) => item.category === 'inventory')
         .map((item) => item.note)
-        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0] || null;
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      const inventory = inventoryNotes[0] || null;
+      // 除最新一篇作为「整本清单」入口外，其余历史清单笔记降级为学科笔记，
+      // 否则同科多篇清单时会有笔记在树里彻底不可见（只能靠搜索找到）。
+      const extraInventoryIds = new Set(inventoryNotes.slice(1).map((note) => note.id));
       const modules = inventory ? parseInventoryModules(inventory.content) : [];
       const buckets = { subject: new Map(), qa: new Map() };
       for (const { note, category } of categories) {
-        if (category === 'inventory') continue;
+        const effective = category === 'inventory'
+          ? (extraInventoryIds.has(note.id) ? 'subject' : null)
+          : category;
+        if (!effective) continue;
         const key = note.meta?.moduleNo ?? 0;
-        if (!buckets[category].has(key)) buckets[category].set(key, []);
-        buckets[category].get(key).push(noteBrief(note, category));
+        if (!buckets[effective].has(key)) buckets[effective].set(key, []);
+        buckets[effective].get(key).push(noteBrief(note, effective));
       }
-      const categoryNode = (category) => ({
-        modules: modules.map((module) => ({
-          no: module.no,
-          title: module.title,
-          fromPage: module.fromPage,
-          toPage: module.toPage,
-          notes: buckets[category].get(module.no) || [],
-        })),
-        unclassified: buckets[category].get(0) || [],
-      });
+      const countInBucket = (bucket) => [...bucket.values()]
+        .reduce((sum, list) => sum + list.length, 0);
+      const knownModuleNos = new Set(modules.map((module) => module.no));
+      const categoryNode = (category) => {
+        // 模块号已不在最新清单里（清单重生成 / AI 写错号）时，笔记必须
+        // 回落「未归类」保持可见，不能因为号对不上就在树里消失。
+        const unclassified = [...(buckets[category].get(0) || [])];
+        for (const [no, list] of buckets[category].entries()) {
+          if (no === 0 || knownModuleNos.has(no)) continue;
+          unclassified.push(...list);
+        }
+        return {
+          modules: modules.map((module) => ({
+            no: module.no,
+            title: module.title,
+            fromPage: module.fromPage,
+            toPage: module.toPage,
+            notes: buckets[category].get(module.no) || [],
+          })),
+          unclassified,
+        };
+      };
       return {
         id: entry.id,
         name: entry.name,
@@ -1120,7 +1408,7 @@ function listNoteBriefs(options = {}) {
   const rows = db
     .prepare(`
       SELECT id, title, subject_id, source_type, source_id, source_label,
-             created_at, updated_at, length(content) AS chars, substr(content, 1, 160) AS preview
+             created_at, updated_at, length(content) AS chars, substr(content, 1, 160) AS preview, meta
       FROM notes ${clause}
       ORDER BY pinned DESC, updated_at DESC
       LIMIT @limit
@@ -1137,6 +1425,7 @@ function listNoteBriefs(options = {}) {
     updatedAt: row.updated_at,
     chars: Number(row.chars) || 0,
     preview: row.preview || '',
+    meta: parseJSON(row.meta, null),
   }));
 }
 
@@ -1463,6 +1752,7 @@ module.exports = {
   getTodoStreak,
   // 笔记
   saveNote,
+  saveBatchNotes,
   getNotes,
   getNote,
   listNoteBriefs,
@@ -1472,6 +1762,10 @@ module.exports = {
   isInventoryNote,
   noteCategoryOf,
   parseInventoryModules,
+  inventoryModulesForSubject,
+  resolveDeclaredModule,
+  applyNoteModule,
+  classifyNote,
   matchNoteModule,
   migrateNoteTree,
   buildNoteTree,

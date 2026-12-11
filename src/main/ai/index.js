@@ -605,8 +605,31 @@ async function createOpenAITextResponseDetailed(client, model, apiFormat, { inst
   }
 
   const completion = await client.chat.completions.create(completionPayload, signal ? { signal } : undefined);
+  const directText = extractResponseText(completion);
+  if (!directText.trim()) {
+    // 推理模型（如 deepseek-flash）可能把预算全花在 reasoning_content 上，
+    // 导致 choices[0].message.content 为空且 finish_reason=length。自动加大预算重试一次。
+    const message = completion?.choices?.[0]?.message || {};
+    const reasoning = String(message.reasoning_content || message.reasoning || '').trim();
+    const finishReason = extractFinishReason(completion, 'openai');
+    if (reasoning && isTruncatedFinish(finishReason) && maxOutputTokens < 32000) {
+      const nextTokens = Math.min(32000, Math.max(maxOutputTokens * 2, 16000));
+      const retry = await client.chat.completions.create(
+        buildOpenAICompletionPayload(model, instructions, messages, nextTokens),
+        signal ? { signal } : undefined,
+      );
+      const retryText = extractResponseText(retry);
+      if (retryText.trim()) {
+        return { text: retryText, finishReason: extractFinishReason(retry, 'openai') };
+      }
+      return {
+        text: ensureModelText('', `（chat.completions 推理耗尽，已自动重试到 ${nextTokens} token 仍为空）`),
+        finishReason: extractFinishReason(retry, 'openai'),
+      };
+    }
+  }
   return {
-    text: ensureModelText(extractResponseText(completion), '（chat.completions）'),
+    text: ensureModelText(directText, '（chat.completions）'),
     finishReason: extractFinishReason(completion, 'openai'),
   };
 }
@@ -1529,6 +1552,41 @@ function getCurrentAffairsDirective(config = {}) {
   return `请优先结合最近 ${days} 天公开时政信息命题${keywords ? `，重点关注：${keywords}` : ''}。若模型无法联网检索，请使用近两年稳定热点并在解析中加“时效提示”。`;
 }
 
+const ENGLISH_Q_TYPES = {
+  cloze: '完形填空：每题给 2-3 句连贯的英文语境并挖 1 空（用 ___ 标注），给出 4 个英文选项，正确选项应为词库中的目标词或其正确形式。',
+  fill: '单词填空：每题给一个含空缺（___）的英文句子，并给出中文提示，给出 4 个英文单词供选择填入，正确选项为词库中的目标词。',
+  reading: '阅读理解：每题给一段 80-120 词的英文短文（尽量覆盖给定的词库词汇），后附 1 道理解题，给出 4 个英文选项。',
+};
+
+/** 从英语学习插件词库取词；插件不可用或为空时返回空数组。 */
+function getEnglishBankWords(config = {}) {
+  try {
+    const translationReview = require('../translationReview.js');
+    if (typeof translationReview.ensureSchema === 'function') translationReview.ensureSchema();
+    let cards = translationReview.listCards({ limit: 5000 }) || [];
+    const deckName = String(config?.englishDeck || '').trim();
+    if (deckName) {
+      const decks = translationReview.listDecks() || [];
+      const ids = new Set(decks.filter((d) => String(d.name || '').includes(deckName)).map((d) => d.id));
+      cards = cards.filter((card) => ids.has(card.deck_id));
+    }
+    return cards.filter((card) => String(card.focus_en || '').trim());
+  } catch (error) {
+    console.warn('[AI] 英语词库不可用，跳过词库出题:', error?.message || error);
+    return [];
+  }
+}
+
+/** 词库出题时注入的提示块：列出可用词汇与题型约束。 */
+function buildEnglishBankDirective(config = {}, cards = []) {
+  if (!cards.length) return '';
+  const qType = Object.prototype.hasOwnProperty.call(ENGLISH_Q_TYPES, config?.englishQType) ? config.englishQType : 'cloze';
+  const limit = Math.max(10, Math.min(cards.length, Number(config?.englishWordCount) || 24));
+  const picked = cards.slice(0, limit);
+  const wordList = picked.map((card) => `${card.focus_en}${card.hint_zh ? `（${card.hint_zh}）` : ''}`).join('、');
+  return `- 词库出题：本次题目必须基于「英语词库」中的下列词汇命题，尽量让这些词成为正确答案（词库共 ${cards.length} 词，优先覆盖以下词汇）:\n  ${wordList}\n- 题型约束: ${ENGLISH_Q_TYPES[qType]}\n- 这些题目的 category 固定为 "english"，subCategory 填 "wordbank-${qType}"`;
+}
+
 function buildGeneratePrompt(config) {
   const targetCategories = getTargetCategories(config);
   const catName = targetCategories.map((key) => CATEGORY_NAMES[key] || key).join('、');
@@ -1539,6 +1597,9 @@ function buildGeneratePrompt(config) {
   const modeText = config?.mode === 'mixed' ? '综合组卷' : '专项组卷';
   const focusDirective = getFocusDirective(config);
   const currentAffairsDirective = getCurrentAffairsDirective(config);
+  const englishBankDirective = config?.englishUseBank
+    ? buildEnglishBankDirective(config, getEnglishBankWords(config))
+    : '';
   const analysisMode = config?.analysisMode === 'thinking'
     ? 'analysis 字段使用“解题思路：...；答案依据：...”格式，控制在 120 字内'
     : 'analysis 字段保持简要解析，控制在 60 字内';
@@ -1559,6 +1620,7 @@ function buildGeneratePrompt(config) {
 - 题目类型: 单选题（4个选项）
 ${focusDirective ? `- 方向约束: ${focusDirective}` : ''}
 ${currentAffairsDirective ? `- 时政约束: ${currentAffairsDirective}` : ''}
+${englishBankDirective ? `- 词库出题要求:\n${englishBankDirective}` : ''}
 ${config.customPrompt ? `- 额外要求: ${config.customPrompt}` : ''}
 
 请严格按以下 JSON 格式输出，不要输出其他内容：

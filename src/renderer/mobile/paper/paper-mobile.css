@@ -1,0 +1,79 @@
+/* 移动端阅读器适配：复用桌面 translation-review.css 全部 .paper-* 组件样式，
+   这里只做两件事——把桌面主题变量映射到移动端 --m-* 令牌，以及触屏/窄屏布局微调。 */
+
+.paper-reader,
+.paper-float-card {
+  --text: var(--m-text);
+  --muted: var(--m-muted);
+  --line: var(--m-line);
+  --surface: var(--m-card);
+  --surface-soft: var(--m-card-2);
+  --surface-elevated: var(--m-card-elevated);
+  --app-bg: var(--m-bg);
+  --accent: var(--m-accent);
+  --accent-strong: var(--m-accent-deep);
+  --accent-soft: var(--m-accent-soft);
+  --accent-soft-bg: var(--m-accent-soft);
+  --accent-soft-bg-strong: var(--m-accent-soft);
+  --accent-border-soft: var(--m-accent-line);
+  --danger: var(--m-red);
+  --danger-soft: var(--m-danger-soft);
+  --warning: var(--m-warning);
+  --warning-soft: var(--m-warning-soft);
+  --info: var(--m-sky);
+  --info-soft: var(--m-sky-soft);
+  --cat-new: var(--m-red);
+  --cat-new-bg: var(--m-danger-soft);
+  --cat-rare: var(--m-violet);
+  --cat-rare-bg: var(--m-violet-soft);
+  --cat-writing: var(--m-green);
+  --cat-writing-bg: var(--m-success-soft);
+  color: var(--m-text);
+  font-family: var(--m-sans);
+}
+
+/* 阅读页外壳：占满剩余高度并在内部滚动，避免整页被顶栏挤压 */
+.paper-mobile-scroll {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 12px 28px;
+  box-sizing: border-box;
+}
+
+.paper-mobile-scroll .paper-reader {
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+/* 触屏选词：抬升浮条层级，避免被正文字叠压 */
+.paper-mobile-scroll .paper-selbar {
+  z-index: 60;
+}
+
+/* 平板竖屏 / 手机：收紧纸张内边距，正文占满宽度 */
+@media (max-width: 1100px) {
+  .paper-mobile-scroll { padding: 8px 8px 22px; }
+  .paper-reader-scroll {
+    max-width: 100% !important;
+    margin: 8px 0 16px;
+    padding: 26px 22px 34px;
+  }
+  .paper-extract-bar { flex-wrap: wrap; gap: 8px; }
+  .paper-preferences,
+  .paper-reading-prefs { flex-wrap: wrap; gap: 8px; }
+}
+
+@media (max-width: 640px) {
+  .paper-mobile-scroll { padding: 6px 6px 18px; }
+  .paper-reader-scroll { padding: 18px 14px 26px; }
+  .paper-section-tabs { overflow-x: auto; flex-wrap: nowrap; }
+  .paper-block-row { overflow-x: auto; flex-wrap: nowrap; }
+}
+
+/* 浮窗在窄屏不超出右边界 */
+@media (max-width: 900px) {
+  .paper-float-card { max-width: calc(100vw - 16px); }
+}

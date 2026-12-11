@@ -15,7 +15,7 @@ const path = require('path');
 const materialManager = require('./materialManager.js');
 const subjectManager = require('./subjectManager.js');
 const { repairGhostText } = require('./textRepair.js');
-const { textbookText } = require('./textbookFigures.js');
+const { textbookText, loadIndex, readFigureImage } = require('./textbookFigures.js');
 
 const DEFAULT_PRIMARY_BUDGET = 6000;
 const DEFAULT_SUPPLEMENT_BUDGET = 2400;
@@ -47,6 +47,32 @@ function tokenize(text) {
 }
 
 const STOP = new Set(['的', '了', '是', '在', '和', '与', '或', '我', '你', '请', '问', '题', '什么', '如何', '怎么', '一下', '帮我', '关于', '这个', '那个', '以及', '可以', '需要', 'the', 'and', 'for', 'with', 'how', 'what']);
+
+/**
+ * 题号归一化：把「2-19」「2‑19」「2.19」「第 2 章第 19 题」「习题 2-19」
+ * 统一成 `2-19`。中文检索按二元组切词，连字符会把 2 和 19 拆掉，
+ * 不单独提取题号时，问「2-19」永远命中不了教材里的题号行。
+ */
+function questionRefs(text) {
+  const source = String(text || '').replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  const refs = new Set();
+  for (const match of source.matchAll(/第\s*(\d{1,2})\s*章\s*(?:第\s*)?(\d{1,3})\s*题/g)) {
+    refs.add(`${match[1]}-${match[2]}`);
+  }
+  for (const match of source.matchAll(/(?:^|[^\d.])([1-9]\d?)\s*[-‑–—‐－.．]\s*([1-9]\d{0,2})(?![.\d])/g)) {
+    refs.add(`${match[1]}-${match[2]}`);
+  }
+  return [...refs];
+}
+
+/** 题号出现在「题干开头 / 习题 2-19」时才算题目本身；「图2-19」只是引用图 */
+function questionRefPatterns(ref) {
+  const [chapter, no] = ref.split('-');
+  return {
+    start: new RegExp(`^[\\s>*_#-]*${chapter}\\s*[-‑–—‐－.．]\\s*${no}(?!\\d)`, 'm'),
+    inline: new RegExp(`(?:习题|例题|作业|题)\\s*[：:，,]?\\s*${chapter}\\s*[-‑–—‐－.．]\\s*${no}(?!\\d)`),
+  };
+}
 
 /** 把教材全文按 `<!-- 第 N 页 -->` 切成页片段，回退到按标题/固定长度切 */
 function slicePrimary(markdown) {
@@ -91,23 +117,67 @@ function sectionOf(text) {
   return line.length <= 30 ? line : '';
 }
 
-function score(text, terms) {
-  if (!terms.length) return 0;
+function score(text, terms, refs = []) {
+  if (!terms.length && !refs.length) return 0;
   const lower = String(text).toLowerCase();
   let s = 0;
   for (const term of terms) {
     if (lower.includes(term)) s += term.length >= 4 ? 2 : 1;
   }
+  // 题号命中分两档：题号出现在题干开头/「习题 2-19」时权重最高，
+  // 只在「图2-19」「式(2-19)」里出现时只算普通引用，避免把引用页排到题目页前面
+  for (const ref of refs) {
+    const patterns = questionRefPatterns(ref);
+    if (patterns.start.test(text) || patterns.inline.test(text)) s += 12;
+    else if (lower.includes(ref) || lower.includes(ref.replace('-', '.'))) s += 2;
+  }
   return s;
 }
 
-function takeChunks(chunks, terms, budget) {
-  const ranked = chunks
-    .map((chunk, index) => ({ ...chunk, index, _score: score(chunk.text, terms) }))
-    .filter((chunk) => !terms.length || chunk._score > 0)
-    .sort((a, b) => b._score - a._score || a.index - b.index);
-  // 相关片段优先；没有命中时按原文顺序给开头几段，保证「有教材可依」
-  const picked = terms.length && ranked.length ? ranked : chunks.slice(0, 3).map((c, i) => ({ ...c, index: i, _score: 0 }));
+/**
+ * 取预算内的教材片段。
+ * opts.pageFrom / opts.pageTo：用户点名第 N 章 / 第 N 页时，先把这个页码范围
+ * 的原文送给模型；否则「第 6 章」在检索词里只剩「笔记」，命中不了任何正文，
+ * 回退到教材开头几页，笔记自然没有本章的图与例题。
+ */
+function takeChunks(chunks, terms, budget, refs = [], opts = {}) {
+  const active = terms.length > 0 || refs.length > 0;
+  const from = Math.max(0, Number(opts.pageFrom) || 0);
+  const to = Math.max(0, Number(opts.pageTo) || 0);
+  const inRange = from || to
+    ? chunks.filter((chunk) => {
+      const page = Number(chunk.page) || 0;
+      if (!page) return false;
+      if (from && page < from) return false;
+      if (to && page > to) return false;
+      return true;
+    })
+    : [];
+  const scored = (list) => list.map((chunk, index) => ({ ...chunk, index, _score: score(chunk.text, terms, refs) }));
+
+  let picked;
+  if (inRange.length) {
+    // 本章范围内：例题页与带图页额外加权，保证「知识点能落到题上」，
+    // 其余按检索词相关度排；范围外只补仍有命中的片段，不硬塞。
+    const within = scored(inRange)
+      .map((chunk) => ({
+        ...chunk,
+        _score: chunk._score
+          + (/^[#>*\s]*(?:例\s*\d+\s*[-－—.．]\s*\d+|例题\s*\d+|【例)/m.test(chunk.text) ? 8 : 0)
+          + (/如图\s*\d|图\s*\d+\s*[-－—.．]\s*\d+/.test(chunk.text) ? 2 : 0),
+      }))
+      .sort((a, b) => b._score - a._score || a.index - b.index);
+    const outside = scored(chunks.filter((chunk) => !inRange.includes(chunk)))
+      .filter((chunk) => !active || chunk._score > 0)
+      .sort((a, b) => b._score - a._score || a.index - b.index);
+    picked = [...within, ...outside];
+  } else {
+    const ranked = scored(chunks)
+      .filter((chunk) => !active || chunk._score > 0)
+      .sort((a, b) => b._score - a._score || a.index - b.index);
+    // 相关片段优先；没有命中时按原文顺序给开头几段，保证「有教材可依」
+    picked = active && ranked.length ? ranked : chunks.slice(0, 3).map((c, i) => ({ ...c, index: i, _score: 0 }));
+  }
   const out = [];
   let used = 0;
   for (const chunk of picked) {
@@ -131,15 +201,68 @@ function takeChunks(chunks, terms, budget) {
 }
 
 /**
+ * 从教材片段里抽例题原文。应试笔记必须能「用知识点解这道题」，
+ * 只在提示词里说“配例题”不够，要把教材里的例 6-2 原样送到模型面前。
+ */
+function extractExamples(chunks, limit = 3) {
+  const out = [];
+  const heading = /(^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:例\s*\d+\s*[-－—.．]\s*\d+|例题\s*\d+|【例[^】]*】)/g;
+  for (const chunk of Array.isArray(chunks) ? chunks : []) {
+    const text = String(chunk.text || '');
+    if (!text) continue;
+    heading.lastIndex = 0;
+    let match;
+    while ((match = heading.exec(text))) {
+      if (out.length >= limit) return out;
+      const start = match.index + (match[1] ? match[1].length : 0);
+      // 例题到下一个例题/习题/小结标题前，最多 1200 字
+      const rest = text.slice(start, start + 1400);
+      const stop = rest.slice(20).search(/\n[ \t]*(?:#{1,6}[ \t]*)?(?:例\s*\d+|习题\s*\d|练习\s*\d|小结|本章小结)/);
+      const body = (stop > 0 ? rest.slice(0, stop + 20) : rest).trim();
+      if (body) out.push({ page: chunk.page ?? null, section: chunk.section || '', text: body.slice(0, 1200) });
+    }
+  }
+  return out.slice(0, limit);
+}
+
+/** 题号 2-19 对应图注「图2-29题2-19图」：把这张裁图随上下文一起送给模型 */
+function questionFiguresOf(subjectId, refs) {
+  if (!refs.length) return [];
+  try {
+    const figures = loadIndex(subjectId).figures || [];
+    return figures
+      .filter((figure) => {
+        const caption = String(figure?.caption || '');
+        return refs.some((ref) => caption.includes(`题${ref}图`) || caption.includes(`题 ${ref} 图`));
+      })
+      .slice(0, 2)
+      .map((figure) => {
+        const base64 = readFigureImage(subjectId, figure.id);
+        return base64
+          ? { page: figure.page, no: figure.no, caption: figure.caption, mimeType: 'image/jpeg', base64 }
+          : null;
+      })
+      .filter(Boolean);
+  } catch (error) {
+    console.warn('[Materials] 读取题号对应插图失败:', error?.message || error);
+    return [];
+  }
+}
+
+/**
  * 构建可注入 system prompt 的资料上下文。
- * @returns {{ text: string, primaryChunks: number, supplementChunks: number, hasPrimary: boolean }}
+ * @returns {{ text: string, primaryChunks: number, supplementChunks: number, hasPrimary: boolean, questionFigures: Array }}
  */
 function buildMaterialContext(subjectId, query = '', opts = {}) {
   const primaryBudget = Number(opts.primaryBudget) || DEFAULT_PRIMARY_BUDGET;
   const supplementBudget = Number(opts.supplementBudget) || DEFAULT_SUPPLEMENT_BUDGET;
   const terms = tokenize(query);
+  const refs = questionRefs(query);
   const primaryChunks = [];
   const supplementChunks = [];
+  let allPrimary = [];
+  const pageFrom = Math.max(0, Number(opts.pageFrom) || 0);
+  const pageTo = Math.max(0, Number(opts.pageTo) || 0);
 
   try {
     const primaryPath = materialManager.primaryTextPath(subjectId);
@@ -147,10 +270,34 @@ function buildMaterialContext(subjectId, query = '', opts = {}) {
       // 存量「教材全文.md」可能是 MinerU 早期解析产物，正文夹带幽灵字符；
       // 这里读取时修复，用户不用重新解析也能拿到干净原文
       const markdown = cleanGhostText(textbookText(subjectId).text, subjectId, '主教材');
-      primaryChunks.push(...takeChunks(slicePrimary(markdown), terms, primaryBudget));
+      allPrimary = slicePrimary(markdown);
+      primaryChunks.push(...takeChunks(allPrimary, terms, primaryBudget, refs, { pageFrom, pageTo }));
     }
   } catch (error) {
     console.warn('[Materials] 读取主教材失败:', error?.message || error);
+  }
+
+  // 命中的教材页要把该页插图一起带进上下文：只给正文时，模型看到「如图2-29所示」
+  // 却不知道图在不在、图号是什么，讲题或摘题都会缺图。
+  try {
+    const figures = loadIndex(subjectId).figures || [];
+    if (figures.length && primaryChunks.length) {
+      for (const chunk of primaryChunks) {
+        const page = Number(chunk.page) || 0;
+        if (!page) continue;
+        const hits = figures.filter((figure) => Number(figure.page) === page).slice(0, 4);
+        if (!hits.length) continue;
+        const lines = hits.map((figure) => {
+          const label = figure.no ? `图 ${figure.no}` : '插图';
+          const caption = figure.caption ? ` · ${figure.caption}` : '';
+          const url = figure.url ? `（${figure.url}）` : '';
+          return `【本页插图】${label}${caption}${url}`;
+        });
+        chunk.text = `${chunk.text}\n\n${lines.join('\n')}`;
+      }
+    }
+  } catch (error) {
+    console.warn('[Materials] 读取教材插图索引失败:', error?.message || error);
   }
 
   try {
@@ -169,6 +316,7 @@ function buildMaterialContext(subjectId, query = '', opts = {}) {
           })),
         terms,
         Math.max(300, Math.floor(supplementBudget / Math.max(1, ready.length))),
+        refs,
       );
       supplementChunks.push(...chunks);
     }
@@ -222,7 +370,33 @@ function buildMaterialContext(subjectId, query = '', opts = {}) {
       lines.push(`### 来源 ${citation.id} · ${citation.source}${section}\n> ${chunk.text}`);
     });
   }
-  if (!lines.length) return { text: '', citations: [], primaryChunks: 0, supplementChunks: 0, hasPrimary: false };
+
+  // 写笔记 / 整理章节时，把本章例题原文单独列出：模型不需要自己“造题”，
+  // 直接用教材例 6-2 演示知识点怎么解题，笔记才不是知识点罗列。
+  if (opts.wantExamples) {
+    const scopeChunks = pageFrom || pageTo
+      ? allPrimary.filter((chunk) => {
+        const page = Number(chunk.page) || 0;
+        if (!page) return false;
+        if (pageFrom && page < pageFrom) return false;
+        if (pageTo && page > pageTo) return false;
+        return true;
+      })
+      : allPrimary;
+    let examples = extractExamples(scopeChunks, 3);
+    if (!examples.length) examples = extractExamples(primaryChunks, 2);
+    if (examples.length) {
+      lines.push('\n## 教材例题原文（写笔记必须至少引用一题，保留题干、图与关键步骤）');
+      examples.forEach((example, index) => {
+        const page = example.page ? `第 ${example.page} 页` : '';
+        lines.push(`### 例题 ${index + 1}${page ? ` · ${page}` : ''}\n${example.text}`);
+      });
+    }
+  }
+  const questionFigures = questionFiguresOf(subjectId, refs);
+  if (!lines.length) {
+    return { text: '', citations: [], primaryChunks: 0, supplementChunks: 0, hasPrimary: false, questionFigures };
+  }
 
   lines.push('\n引用规则：概念、定义、公式与章节范围以主教材为准；补充资料只用于补充例题与不同讲法，两者冲突时以主教材为准并说明差异。回答里如果用到上面某段原文，必须在对应句末标注来源编号，格式固定为 [[C1]]（写作方括号、字母 C、数字）；编号只能取本节出现过的编号，禁止自编来源，没有使用原文就不要标注。');
   return {
@@ -231,6 +405,7 @@ function buildMaterialContext(subjectId, query = '', opts = {}) {
     primaryChunks: primaryChunks.length,
     supplementChunks: supplementChunks.length,
     hasPrimary: primaryChunks.length > 0,
+    questionFigures,
   };
 }
 
@@ -308,7 +483,10 @@ module.exports = {
   buildMaterialContext,
   describe,
   tokenize,
+  questionRefs,
   slicePrimary,
+  takeChunks,
+  extractExamples,
   validateCitations,
   stripCitationMarkers,
   readTextbookPage,

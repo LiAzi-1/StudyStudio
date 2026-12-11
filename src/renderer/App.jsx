@@ -10,8 +10,9 @@ import Library from "./pages/Library.jsx";
 import Settings from "./pages/Settings.jsx";
 import AIHub from "./pages/AIHub.jsx";
 import AIGenerate from "./pages/AIGenerate.jsx";
-import AnalysisWorkbench from "./pages/AnalysisWorkbench.jsx";
+import AIWorkbench from "./pages/AIWorkbench.jsx";
 import WrongBook from "./pages/WrongBook.jsx";
+import EnglishHome from "./pages/english/EnglishHome.jsx";
 import Analytics from "./pages/Analytics.jsx";
 import GrowthCenter from "./pages/GrowthCenter.jsx";
 import AchievementCenter from "./pages/AchievementCenter.jsx";
@@ -22,6 +23,12 @@ import { normalizeAISettings } from "./store/aiSettings.js";
 import { initImportTasks } from "./store/importTasks.js";
 import appLogo from "./assets/openexam-app-icon.png";
 import { useDialog } from "./components/DialogProvider.jsx";
+import { MAX_ASSISTANT_IMAGES } from "./utils/imageInput.js";
+
+// 学习类插件的页面注册表：插件是声明式 JSON，学习页必须由宿主实现
+const PLUGIN_TAB_PAGES = {
+  "english-learning": EnglishHome,
+};
 
 function PageView({ fullscreen = false, children, className = "" }) {
   return (
@@ -31,7 +38,8 @@ function PageView({ fullscreen = false, children, className = "" }) {
   );
 }
 
-const DynamicChart = ({ data, onHover }) => {
+// 学习中心页与其依赖导出给平板端复用（1:1 复刻桌面「学习中心」）
+export const DynamicChart = ({ data, onHover }) => {
   const containerRef = React.useRef(null);
   const [dims, setDims] = React.useState({ w: 600, h: 130 });
   const [animated, setAnimated] = React.useState(false);
@@ -196,8 +204,24 @@ export default App;
 
 function AppMain() {
   const ONBOARDING_STORAGE_KEY = "openexam_onboarding_done_v1";
-  const [theme, setTheme] = useState("light");
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("openexam_theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
   const [page, setPageRaw] = useState("today");
+  // 英语插件入口：从今日待办等外部页面直达指定模式（view/review/quiz…）
+  const [englishEntry, setEnglishEntry] = useState(null);
+  // 双端实时互通：手机端写入后，桌面端仪表盘自动刷新
+  const [dataRev, setDataRev] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onChange = () => setDataRev((n) => n + 1);
+    window.addEventListener("studystudio:data-changed", onChange);
+    return () => window.removeEventListener("studystudio:data-changed", onChange);
+  }, []);
   // 后台导入完成时用它判断用户是否还停留在导入页，避免打断其它界面
   const pageRef = useRef(page);
   const [currentPaperId, setCurrentPaperId] = useState(null);
@@ -225,6 +249,12 @@ function AppMain() {
   const [settingsSection, setSettingsSection] = useState("ai");
   // 学科分析工作台：从 AI 答疑或插件管理进入，带上插件 id 与可选的题目种子
   const [analysisLaunch, setAnalysisLaunch] = useState({ pluginId: "", seed: null, returnPage: "ai-teacher" });
+  // 学习类插件入口：按插件清单 entry.modes 动态渲染；加载前先兜底内置英语入口
+  const [pluginTabs, setPluginTabs] = useState(() => ([
+    { id: "english-learning", name: "英语学习插件", entry: { modes: ["tab"], label: "英语学习插件", order: 0 }, enabled: true, invalid: false },
+  ]));
+  // 分析窗口要求「回到同一个 AI 会话」时自增，让 AIHub 重新消费 localStorage 里的恢复信息
+  const [analysisReturnToken, setAnalysisReturnToken] = useState(0);
   // 从「去配置 AI / 去装环境」进入设置时，返回键回到原页面而不是首页
   const [settingsReturnPage, setSettingsReturnPage] = useState("");
   const userMenuRef = useRef(null);
@@ -241,8 +271,57 @@ function AppMain() {
     setPageRaw(nextPage);
   };
 
+  const openPluginTab = async (plugin) => {
+    if (!plugin?.id) return;
+    const targetPage = plugin.id === "english-learning" ? "translation-review" : `plugin:${plugin.id}`;
+    try {
+      if (!plugin.invalid && plugin.enabled === false) {
+        try { await window.openexam?.plugins?.setEnabled?.(plugin.id, true); } catch { /* 启用失败仍进入，页面内诊断卡提示 */ }
+      }
+    } catch { /* 状态检查失败仍允许进入，避免阻断正常使用 */ }
+    setActiveTab("");
+    setPage(targetPage);
+  };
+
+  /** 今日待办 → 英语插件指定模式（复习/小测等） */
+  const openEnglishMode = (mode) => {
+    setEnglishEntry({ mode: mode || "view", at: Date.now() });
+    setActiveTab("");
+    setPage("translation-review");
+  };
+
+  // 拉取声明了 tab 入口的插件，按 order 排序；窗口重新聚焦时刷新（启停/安装后即时生效）
+  useEffect(() => {
+    let alive = true;
+    const loadPluginTabs = async () => {
+      try {
+        const list = await window.openexam?.plugins?.list?.();
+        if (!alive || !Array.isArray(list)) return;
+        const tabs = list
+          .filter((plugin) => {
+            const modes = Array.isArray(plugin?.entry?.modes)
+              ? plugin.entry.modes
+              : [plugin?.kind === "practice" ? "tab" : "workbench"];
+            return modes.includes("tab");
+          })
+          .map((plugin) => ({ ...plugin, entry: plugin.entry || { modes: ["tab"], label: "", order: 0 } }))
+          .sort((a, b) => (Number(a.entry.order) || 0) - (Number(b.entry.order) || 0) || String(a.name || a.id).localeCompare(String(b.name || b.id), "zh"));
+        if (tabs.length) setPluginTabs(tabs);
+      } catch { /* 读取失败时保留兜底入口 */ }
+    };
+    loadPluginTabs();
+    const onFocus = () => { loadPluginTabs(); };
+    window.addEventListener("focus", onFocus);
+    return () => { alive = false; window.removeEventListener("focus", onFocus); };
+  }, []);
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("openexam_theme", theme);
+    } catch {
+      // 存不下不影响当前主题生效
+    }
     if (window.openexam?.setTheme) {
       window.openexam.setTheme(theme);
     }
@@ -400,12 +479,28 @@ function AppMain() {
     setPage("settings");
   };
 
-  /** 打开学科分析插件工作台；seed 可带题干、图片、会话 id，进入后自动识别一次 */
-  const openAnalysis = (pluginId, seed = null, returnPage = "ai-teacher") => {
-    if (!pluginId) return;
+  /**
+   * 打开学科分析：统一在**同一个窗口内嵌**打开（不再另开独立窗口），
+   * 让「AI 分析」入口和「进入 AI 工作台」落在同一界面里。
+   */
+  const openAnalysis = useCallback(async (pluginId, seed = null, returnPage = "ai-teacher") => {
     setAnalysisLaunch({ pluginId, seed: seed || null, returnPage });
     setPage("analysis");
-  };
+    return { mode: "inline" };
+  }, []);
+
+  // 分析窗口里点「回到 AI 答疑 / 记入笔记」：主窗口恢复同一个会话，必要时预填问题
+  useEffect(() => {
+    const off = window.openexam?.onAnalysisReturnToChat?.((payload) => {
+      const sessionId = String(payload?.sessionId || "").trim();
+      const prompt = String(payload?.prompt || "");
+      if (sessionId) localStorage.setItem("openexam_ai_return_session", sessionId);
+      if (prompt) localStorage.setItem("openexam_ai_prefill", JSON.stringify({ prompt }));
+      setPage("ai-teacher");
+      setAnalysisReturnToken((prev) => prev + 1);
+    });
+    return () => off?.();
+  }, []);
 
   /** 从工作台回到发起会话：恢复会话 + 可选预填提问 */
   const returnToAssistantFromAnalysis = (prompt = "") => {
@@ -484,6 +579,50 @@ function AppMain() {
 
   const buildPracticeSessionKey = (category, subCategory = 'all') => `practice_${category}__${subCategory || 'all'}`;
 
+  // 题目插图可能放在 figure/answer_images，也可能藏在 material_html/content_html 的 <img src> 里。
+  // 教材题（如「图2-29题2-19图」）就是后者，所以这里统一把 HTML 里的资产地址也抽出来。
+  const collectQuestionImageUrls = (question = {}) => {
+    const found = [];
+    const seen = new Set();
+    const addUrl = (raw) => {
+      const url = String(raw || '').trim();
+      if (!url) return;
+      if (!url.startsWith('openexam-asset://') && !/^data:image\//i.test(url)) return;
+      if (seen.has(url)) return;
+      seen.add(url);
+      found.push(url);
+    };
+    const push = (value) => {
+      const items = Array.isArray(value) ? value : [value];
+      for (const item of items) {
+        if (!item) continue;
+        if (typeof item === 'object') {
+          addUrl(item.url || item.src || item.dataUrl || '');
+          continue;
+        }
+        const text = String(item);
+        if (!text) continue;
+        addUrl(text);
+        // 兼容 <img src="..."> / <img src='...'> / 裸写资产地址
+        (text.match(/openexam-asset:\/\/[^\s"'<>)]+/g) || []).forEach(addUrl);
+        (text.match(/<img[^>]+src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi) || []).forEach((tag) => {
+          const match = /src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag);
+          if (match) addUrl(match.slice(1).find(Boolean));
+        });
+      }
+    };
+    push(question.figure);
+    push(question.figures);
+    push(question.answer_images);
+    push(question.answerImages);
+    push(question.images);
+    push(question.material_html);
+    push(question.content_html);
+    push(question.analysis_html);
+    push(question.content);
+    return found.slice(0, MAX_ASSISTANT_IMAGES);
+  };
+
   const writeAIContext = (question, extra = {}) => {
     if (!question) return;
     try {
@@ -498,6 +637,7 @@ function AppMain() {
         options: Array.isArray(question.options) ? question.options : [],
         answer: question.answer || question.correct_answer || '',
         analysis: question.analysis || '',
+        imageUrls: collectQuestionImageUrls(question),
         userAnswer: extra.userAnswer || question.user_answer || '',
         // 题目所属科目：问 AI 新建会话时写入 subject_id，便于按学科检索
         subjectId: extra.subjectId || question.subject_id || '',
@@ -1206,6 +1346,29 @@ function AppMain() {
               </svg>
               <span className="rail-icon-text">错题本</span>
             </button>
+            {/* 学习类插件入口：按插件清单 entry.modes 动态渲染，默认按 order 排序 */}
+            {pluginTabs.map((plugin) => {
+              const activePage = plugin.id === "english-learning" ? "translation-review" : `plugin:${plugin.id}`;
+              const isActive = page === activePage;
+              const label = plugin.entry?.label || plugin.name || plugin.id;
+              return (
+                <button
+                  key={plugin.id}
+                  className={`rail-icon ${plugin.id === "english-learning" ? "translation" : "plugin-tab"} ${isActive ? "active" : ""}`}
+                  data-tip={label}
+                  onClick={() => openPluginTab(plugin)}
+                >
+                  {plugin.id === "english-learning" ? (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M4 5h9M8.5 3v2c0 4-2 7-5 9"/><path d="M5 9c1.8 2.2 3.8 3.6 7 4.5"/><path d="M13 20l4-10 4 10"/><path d="M14.5 16h5"/>
+                    </svg>
+                  ) : (
+                    <span aria-hidden="true" style={{ width: 20, height: 20, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700 }}>{Array.from(label)[0]}</span>
+                  )}
+                  <span className="rail-icon-text">{label}</span>
+                </button>
+              );
+            })}
             {/* 分析报告 */}
             <button className={`rail-icon analytics ${page === 'analytics' ? 'active' : ''}`} data-tip="分析报告" onClick={() => { setActiveTab(''); setPage('analytics'); }}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -1231,7 +1394,7 @@ function AppMain() {
             >
               {profile.avatar ? <img src={profile.avatar} alt="" /> : avatarLetter}
             </button>
-            <button className={`rail-bottom-icon home-icon ${!['wrong-book','analytics','ai-teacher','notes'].includes(page) ? 'active' : ''}`} data-tip="工作区" onClick={() => { setActiveTab('今日'); setPage('today'); }}>
+            <button className={`rail-bottom-icon home-icon ${!['wrong-book','translation-review','analytics','ai-teacher','notes'].includes(page) && !page.startsWith('plugin:') ? 'active' : ''}`} data-tip="工作区" onClick={() => { setActiveTab('今日'); setPage('today'); }}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
                 <polyline points="9 22 9 12 15 12 15 22"/>
@@ -1337,9 +1500,10 @@ function AppMain() {
           </header>
 
           <div className="workspace-body">
-            <PageView key={page === "materials" || page === "practice" ? "library" : page} className={page === "import" ? "is-hidden" : ""}>
+            <PageView key={page === "materials" || page === "practice" ? "library" : page} className={page === "import" ? "is-hidden" : page === "analysis" ? "is-analysis-page" : ""}>
               {page === "today" ? (
                 <Today
+                  key={`today-${dataRev}`}
                   onStartDrill={() => { setActiveTab('题库练习'); setPage('practice'); }}
                   onStartVocab={(item) => {
                     const config = item?.config || {};
@@ -1354,6 +1518,7 @@ function AppMain() {
                   onOpenDailyReview={handleOpenDailyReview}
                   onOpenImport={() => setPage('import')}
                   onOpenMaterials={() => { setActiveTab(''); setPage('subjects'); }}
+                  onOpenEnglishReview={openEnglishMode}
                 />
               ) : page === "notes" ? (
                 <Notes onBack={() => { setActiveTab('今日'); setPage('today'); }} />
@@ -1388,6 +1553,7 @@ function AppMain() {
                   initialSection={settingsSection}
                   onProfileSaved={handleProfileSaved}
                   onOpenAnalysis={(pluginId, seed) => openAnalysis(pluginId, seed, "settings")}
+                  onOpenPractice={(pluginId) => { setActiveTab(""); setPage(pluginId && pluginId !== "english-learning" ? `plugin:${pluginId}` : "translation-review"); }}
                 />
               ) : page === "ai-generate" ? (
                 <AIGenerate
@@ -1402,9 +1568,10 @@ function AppMain() {
                   assistantSubjectId={assistantSubjectId}
                   onOpenSettings={() => openSettings("ai", "ai-teacher")}
                   onOpenAnalysis={(pluginId, seed) => openAnalysis(pluginId, seed, "ai-teacher")}
+                  returnToken={analysisReturnToken}
                 />
               ) : page === "analysis" ? (
-                <AnalysisWorkbench
+                <AIWorkbench
                   pluginId={analysisLaunch.pluginId}
                   seed={analysisLaunch.seed}
                   onBack={() => {
@@ -1415,9 +1582,29 @@ function AppMain() {
                   onAskInChat={(prompt) => returnToAssistantFromAnalysis(prompt)}
                   onOpenSettings={(section) => openSettings(section || "plugins", "ai-teacher")}
                 />
+              ) : page.startsWith("plugin:") ? (
+                (() => {
+                  const pluginTabId = page.slice("plugin:".length);
+                  const TabView = PLUGIN_TAB_PAGES[pluginTabId];
+                  if (TabView) return <TabView />;
+                  return (
+                    <div className="page-view">
+                      <div style={{ maxWidth: 560, margin: "96px auto", textAlign: "center", color: "var(--muted)", padding: "0 24px" }}>
+                        <div style={{ width: 56, height: 56, borderRadius: 16, background: "var(--accent-soft)", color: "var(--accent-ink)", display: "grid", placeItems: "center", margin: "0 auto 18px", fontSize: 22, fontWeight: 700 }}>
+                          {Array.from(pluginTabId)[0]}
+                        </div>
+                        <h2 style={{ fontSize: 18, color: "var(--text)", margin: "0 0 8px" }}>该插件暂无学习页</h2>
+                        <p style={{ fontSize: 13.5, lineHeight: 1.7 }}>插件「{pluginTabId}」声明了学习入口，但学习页面需要随应用一起提供。可在「设置 → 学科插件」查看说明或停用该入口。</p>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : page === "translation-review" ? (
+                <EnglishHome entry={englishEntry} />
               ) : page === "wrong-book" ? (
                 <WrongBook
                   onRedo={handleStartWrongRedo}
+                  onOpenEnglishWrong={() => openEnglishMode("wrong")}
                   onAskAI={(item) => goAskAI({
                     id: item.question_id || item.id,
                     category: item.category,
@@ -1425,6 +1612,11 @@ function AppMain() {
                     content: item.content,
                     options: item.options,
                     answer: item.answer || item.correct_answer,
+                    answer_images: item.answer_images ?? item.answerImages ?? [],
+                    figure: item.figure ?? item.figures ?? [],
+                    images: item.images ?? [],
+                    material_html: item.material_html ?? '',
+                    content_html: item.content_html ?? '',
                     analysis: item.analysis,
                     user_answer: item.user_answer,
                   }, { paperTitle: item.paper_title || '', subjectId: item.subject_id || item.subjectId || '', prompt: '请讲解这道错题：指出我错在哪、正确思路是什么、再给一个变式。' })}
@@ -1672,7 +1864,7 @@ const KG_RING_FRACTIONS = [0.62, 1];
 // 胶囊宽度按字数估算：4 字约 92px，8 字约 150px，上限 180px
 const kgPillWidth = (label) => Math.min(180, Math.max(104, 34 + String(label || '').length * 14.5));
 
-function KnowledgeGraphOverlay({ graph, onClose, focusCategory = '', focusLabel = '', onOpenQuestions }) {
+export function KnowledgeGraphOverlay({ graph, onClose, focusCategory = '', focusLabel = '', onOpenQuestions }) {
   const tree = Array.isArray(graph?.tree) ? graph.tree : [];
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -2025,7 +2217,7 @@ function KnowledgeGraphOverlay({ graph, onClose, focusCategory = '', focusLabel 
   );
 }
 
-function OriginalHomePage({ onGoAIGenerate, onOpenPractice, onOpenWrongBook, onOpenHistory, onOpenAnalytics, onOpenNotes, onStartRecommend, onStartCategory, onStartKnowledgePractice }) {
+export function OriginalHomePage({ onGoAIGenerate, onOpenPractice, onOpenWrongBook, onOpenHistory, onOpenAnalytics, onOpenNotes, onStartRecommend, onStartCategory, onStartKnowledgePractice }) {
   const [stats, setStats] = useState({ totalQuestions: 0, totalDone: 0, accuracy: 0, wrongCount: 0, correctCount: 0, todayAdded: 0 });
   const [todayStats, setTodayStats] = useState({ total: 0, correct: 0, duration: 0 });
   const [categories, setCategories] = useState([]);

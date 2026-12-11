@@ -153,10 +153,27 @@ export function isLikelyTex(tex) {
   return /^[\sA-Za-z0-9.,()+\-*/<>:]+$/.test(text);     // x、x + y、f(x)
 }
 
+/**
+ * 模型在 JSON 里写公式时经常多转义一层（\\dfrac、\\Delta），
+ * 解析后拿到的是双反斜杠，KaTeX 会把 \Delta 拆成「D e l t a」逐字母显示。
+ * 行内公式里 \\ 不可能是换行，直接压成一个；块级只压后面跟已知命令的。
+ */
+const TEX_CMD_NAMES = 'dfrac|frac|sqrt|Delta|Omega|times|cdot|div|pm|approx|le|ge|ne|left|right|text|mathrm|mathbf|sin|cos|tan|lg|ln|log|sum|int|partial|angle|surd|quad|qquad|alpha|beta|gamma|theta|lambda|mu|pi|rho|sigma|phi|omega|delta';
+
+export function normalizeTexBackslashes(tex, displayMode = false) {
+  const source = String(tex || '');
+  if (!source.includes('\\\\')) return source;
+  if (!displayMode) return source.replace(/\\{2,}(?=[a-zA-Z%])/g, '\\');
+  return source.replace(/\\{2,}(?=[a-zA-Z])/g, (match, offset, whole) => {
+    const rest = whole.slice(offset + match.length, offset + match.length + 14);
+    return new RegExp(`^(?:${TEX_CMD_NAMES})`).test(rest) ? '\\' : match;
+  });
+}
+
 /** 把一段 TeX 渲染成 KaTeX HTML；解析失败返回空串，调用方保留原文，绝不显示红字报错。 */
 function texToHtml(tex, displayMode) {
   try {
-    return katex.renderToString(String(tex || '').trim(), {
+    return katex.renderToString(normalizeTexBackslashes(String(tex || '').trim(), displayMode), {
       displayMode,
       output: 'htmlAndMathml',
       throwOnError: true,
@@ -223,7 +240,71 @@ function renderMathInHtml(html) {
  * 与 sanitizeHtml 的区别是不做 trim，聊天消息里以空格分隔的片段不会粘在一起。
  */
 export function renderMathText(value) {
-  return renderMathInHtml(escapeHtml(String(value || '')).replace(/\n/g, '<br/>'));
+  // 先转义、再补裸 LaTeX 定界符、最后才换行：<br/> 若先插入会被一起包进公式
+  const escaped = escapeHtml(String(value || ''));
+  return renderMathInHtml(wrapBareLatex(escaped).replace(/\n/g, '<br/>'));
+}
+
+/* ---------------------------------------------------- 裸 LaTeX 自动包裹 */
+
+// 模型经常直接写 Z_{T2}、10^{-4}、\frac{a}{b} 而不加 $...$，
+// 这些片段原样显示成「字母加花括号」非常难读，这里在渲染前补上定界符。
+const BARE_TEX_HINT = /\\[a-zA-Z]{2,}|[_^]\{/;
+// 弱提示：单字符下标（ΔP_k、U_k%）也值得单独包起来，但不适合整段当公式
+const TEX_TOKEN_HINT = /\\[a-zA-Z]{2,}|[_^]\{|[A-Za-zΔΩ][A-Za-z0-9]*[_^][A-Za-z0-9]/;
+const CJK_CHUNK = /([\u4e00-\u9fa5\u3000-\u303f\uff01-\uff5e]+)/;
+const TEX_TOKEN_RE = /[A-Za-zΔΩ][A-Za-z0-9]*(?:[_^]\{[^{}]*\}|[_^][A-Za-z0-9])+[%％]?|\\[a-zA-Z]{2,}(?:\{[^{}]*\})*/g;
+const MATH_SEGMENT_RE = /(\$\$[\s\S]*?\$\$|\$[^$\n]*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/g;
+
+export function escapeTexSpecials(tex) {
+  return String(tex)
+    .replace(/(^|[^\\])%/g, '$1\\%')
+    .replace(/×/g, '\\times ')
+    .replace(/÷/g, '\\div ')
+    .replace(/·/g, '\\cdot ')
+    .replace(/Ω/g, '\\Omega ')
+    .replace(/Δ/g, '\\Delta ')
+    .replace(/∠/g, '\\angle ')
+    .replace(/″/g, "''")
+    .replace(/′/g, "'")
+    .replace(/≤/g, '\\le ')
+    .replace(/≥/g, '\\ge ')
+    .replace(/≈/g, '\\approx ')
+    .replace(/√/g, '\\surd ');
+}
+
+function wrapTexTokens(piece) {
+  if (!TEX_TOKEN_HINT.test(piece)) return piece;
+  return piece.replace(TEX_TOKEN_RE, (token) => `$${escapeTexSpecials(token)}$`);
+}
+
+/**
+ * 给裸 LaTeX 片段补 $...$：
+ * - 已经用 $ / \( \) / \[ \] 定界的内容原样保留；
+ * - 不含中文的连续片段整段包起来（Z_{T2}=R_{T2}+jX_{T2}）；
+ * - 含中文的句子只替换其中的符号 token（「短路电压 U_k% 为 10.5」）。
+ */
+export function wrapBareLatex(value) {
+  const text = String(value || '');
+  if (!text || !TEX_TOKEN_HINT.test(text)) return text;
+  return text.split(MATH_SEGMENT_RE).map((segment, index) => {
+    // split 带捕获组：奇数位是定界符内的公式，保持原样
+    if (index % 2 === 1) return segment;
+    if (!segment || !TEX_TOKEN_HINT.test(segment)) return segment;
+    return segment.split(CJK_CHUNK).map((piece) => {
+      if (!piece || /^[\u4e00-\u9fa5\u3000-\u303f\uff01-\uff5e]+$/.test(piece)) return piece;
+      if (!TEX_TOKEN_HINT.test(piece)) return piece;
+      const trimmed = piece.trim();
+      if (!trimmed || trimmed.length > 200 || /^(https?:|openexam-asset:)/i.test(trimmed)) return piece;
+      // 片段里仍有中文：只包符号本身，避免把整句中文塞进数学模式
+      if (/[\u4e00-\u9fa5]/.test(piece)) return wrapTexTokens(piece);
+      // 只有弱提示（单字符下标）时不整段包，避免把英文句子变成斜体公式
+      if (!BARE_TEX_HINT.test(piece)) return wrapTexTokens(piece);
+      const lead = piece.match(/^\s*/)[0];
+      const tail = piece.match(/\s*$/)[0];
+      return `${lead}$${escapeTexSpecials(trimmed)}$${tail}`;
+    }).join('');
+  }).join('');
 }
 
 export function sanitizeHtml(value) {

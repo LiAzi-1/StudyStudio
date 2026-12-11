@@ -46,6 +46,20 @@ function resolveUnifiedRoute(settings, hasImages) {
   };
 }
 
+/**
+ * 命中题号时自动带入的教材插图：只有当前/识图模型能读图时才附上，
+ * 否则保持纯文字上下文，避免把图片塞给不能读图的模型导致整轮对话失败。
+ * 用户自己上传的图片不受影响，仍按原逻辑发送。
+ */
+function mergeContextImages(settings, images, contextImages) {
+  const list = Array.isArray(images) ? images : [];
+  const figures = Array.isArray(contextImages) ? contextImages : [];
+  if (!figures.length) return list;
+  const route = resolveUnifiedRoute(settings, true);
+  if (!aiService.isVisionCapableSettings(route.settings)) return list;
+  return [...list, ...figures];
+}
+
 /* ------------------------------------------------------------ 输出范围判定 */
 
 const SUMMARY_VERB = '(总结|归纳|梳理)';
@@ -179,7 +193,7 @@ function readQuestionAnalysis(database, questionContext) {
   }
 }
 
-function buildSystem({ database, subjectId, messages, questionContext, sessionId }) {
+function buildSystem({ database, subjectId, messages, questionContext, sessionId, diagramContext }) {
   const context = assistantAgent.buildContextSnapshot(database);
   const subjectBlock = buildSubjectBlock(subjectId, { messages });
   let system = assistantAgent.buildSystemPrompt(context, subjectBlock.text);
@@ -204,13 +218,24 @@ function buildSystem({ database, subjectId, messages, questionContext, sessionId
     system += `\n\n${analysisBlock}`;
   }
 
+  // 分析窗口正在显示的那张电路图：用户在窗口里点哪一步、改了哪些参数，
+  // 答疑都要跟得上，不能只认文字题干。
+  const diagram = String(diagramContext || '').trim();
+  if (diagram) {
+    system += `\n\n## 用户此刻在分析窗口里看到的电路图
+用户正在学科分析窗口对照这张图提问（图由插件按教材等值电路规则绘制，数值为标幺值）。
+回答时默认「这一步 / 这张图 / 这里的数」指的就是下面这份当前状态；不要让它退回原图或重新读题。
+
+${diagram.slice(0, 4000)}`;
+  }
+
   const lastUser = [...(Array.isArray(messages) ? messages : [])]
     .reverse()
     .find((message) => message?.role === 'user' || message?.type === 'user');
   if (wantsKnowledgeSummaryOnly(userMessageText(lastUser))) {
     system += `\n\n${SUMMARY_ONLY_SCOPE_PROMPT}`;
   }
-  return { system, citations: subjectBlock.citations || [] };
+  return { system, citations: subjectBlock.citations || [], images: subjectBlock.images || [] };
 }
 
 function stripCitationMarkers(text) {
@@ -403,26 +428,77 @@ function importChatLog({ database, title, subjectId, messages }) {
   return { success: true, sessionId: session.id, title: session.title, count: list.length };
 }
 
+/**
+ * 模型抄教材图 URL 时经常写错：subjectId 少字母、协议名被截断、id 打错一位。
+ * 这里按「图片 id」回到索引里纠正，纠正不了就保留原文（渲染层会退回 alt 文本）。
+ */
+function repairFigureUrls(subjectId, text) {
+  const source = String(text || '');
+  if (!subjectId || !source.includes('openexam-asset://')) return source;
+  let figures = [];
+  try {
+    figures = require('./textbookFigures.js').loadIndex(subjectId).figures || [];
+  } catch {
+    return source;
+  }
+  if (!figures.length) return source;
+  return source.replace(/openexam-asset:\/\/[^\s)"'<>]*?(p\d{4}_[A-Za-z0-9]{4,})\.jpg/gi, (match, rawId) => {
+    const id = String(rawId || '');
+    const exact = figures.find((figure) => figure.id === id);
+    if (exact) return exact.url;
+    // 同页只有一张图时按页兜底；多图时不猜，避免张冠李戴
+    const page = id.slice(0, 5);
+    const samePage = figures.filter((figure) => String(figure.id || '').startsWith(page));
+    if (samePage.length === 1) return samePage[0].url;
+    const prefixHit = figures.find((figure) => String(figure.id || '').startsWith(id.slice(0, 10)));
+    return prefixHit ? prefixHit.url : match;
+  });
+}
+
 function finishResult({ result, citations, route, subjectId }) {
   const parsed = assistantAgent.parseAssistantReply(result?.content || '');
   const cited = validateCitations(parsed.reply || '', citations || []);
+  const content = repairFigureUrls(subjectId, cited.content);
   let action = parsed.action;
   let actionError = parsed.actionError;
   // 动作只能绑定「当前科目匹配 + 已启用」的插件，模型自报的 id 不作数
   if (action?.type === 'run_analysis_plugin') {
-    let matched = null;
+    let available = [];
     try {
-      matched = (require('./plugins/index.js').forSubject(subjectId)?.plugins || [])
-        .find((plugin) => plugin.id === action.pluginId);
+      available = require('./plugins/index.js').forSubject(subjectId)?.plugins || [];
     } catch { /* 插件模块异常时按不可用处理 */ }
-    if (!matched) {
+    const workbench = available.filter((plugin) => {
+      const modes = Array.isArray(plugin.entry?.modes)
+        ? plugin.entry.modes
+        : [(plugin.kind || 'analysis') === 'practice' ? 'tab' : 'workbench'];
+      return modes.includes('workbench') && (plugin.engines || []).length > 0;
+    });
+    if (!action.pluginId) {
+      // 自动判题：只要本会话存在任一可用的工作台能力就放行，由工作台判定题型
+      if (!workbench.length) {
+        action = null;
+        actionError = '当前科目没有可用的解题插件，已忽略这次调用';
+      }
+    } else if (!available.find((plugin) => plugin.id === action.pluginId)) {
       action = null;
       actionError = '该学科分析插件在当前科目不可用，已忽略这次调用';
     }
   }
+  // 动作里的正文同样要修图片 URL，否则写进笔记的是一张打不开的图
+  if (action?.type === 'write_notes' && Array.isArray(action.notes)) {
+    const target = subjectId || action.subjectId;
+    action = {
+      ...action,
+      notes: action.notes.map((note) => ({ ...note, content: repairFigureUrls(target, note.content) })),
+    };
+  }
+  if (action?.type === 'edit_note' && action.content) {
+    const target = subjectId || action.subjectId;
+    action = { ...action, content: repairFigureUrls(target, action.content) };
+  }
   return {
     success: Boolean(result?.success),
-    content: cited.content,
+    content,
     citations: cited.citations,
     action,
     actionError,
@@ -434,20 +510,22 @@ function finishResult({ result, citations, route, subjectId }) {
   };
 }
 
-async function chat({ settings, database, messages, images, subjectId, sessionId, questionContext }) {
-  const hasImages = assistantAgent.hasImageMessages(messages) || (Array.isArray(images) && images.length > 0);
+async function chat({ settings, database, messages, images, subjectId, sessionId, questionContext, diagramContext }) {
+  const { system, citations, images: contextImages } = buildSystem({ database, subjectId, messages, questionContext, sessionId, diagramContext });
+  const allImages = mergeContextImages(settings, images, contextImages);
+  const hasImages = assistantAgent.hasImageMessages(messages) || allImages.length > 0;
   const route = resolveUnifiedRoute(settings, hasImages);
-  const { system, citations } = buildSystem({ database, subjectId, messages, questionContext, sessionId });
-  const payload = buildMessages({ messages, images, questionContext });
+  const payload = buildMessages({ messages, images: allImages, questionContext });
   const result = await aiService.chat(route.settings, payload, { system, maxTokens: 8192 });
   return finishResult({ result, citations, route, subjectId });
 }
 
-async function chatStream({ settings, database, messages, images, subjectId, sessionId, questionContext, onDelta, signal }) {
-  const hasImages = assistantAgent.hasImageMessages(messages) || (Array.isArray(images) && images.length > 0);
+async function chatStream({ settings, database, messages, images, subjectId, sessionId, questionContext, diagramContext, onDelta, signal }) {
+  const { system, citations, images: contextImages } = buildSystem({ database, subjectId, messages, questionContext, sessionId, diagramContext });
+  const allImages = mergeContextImages(settings, images, contextImages);
+  const hasImages = assistantAgent.hasImageMessages(messages) || allImages.length > 0;
   const route = resolveUnifiedRoute(settings, hasImages);
-  const { system, citations } = buildSystem({ database, subjectId, messages, questionContext, sessionId });
-  const payload = buildMessages({ messages, images, questionContext });
+  const payload = buildMessages({ messages, images: allImages, questionContext });
   const result = await aiService.chatStream(route.settings, payload, {
     system,
     maxTokens: 8192,

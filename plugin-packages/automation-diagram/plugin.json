@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "kind": "analysis",
+  "entry": { "modes": ["workbench"] },
+  "id": "automation-diagram",
+  "name": "自动控制原理绘图",
+  "version": "1.0.0",
+  "description": "自动控制原理绘图：把方框图/信号流图、传递函数、伯德图、奈奎斯特图、根轨迹、阶跃响应与零极点题转成结构化图形，绘制可校对、可编辑的图形，并由本地纯函数完成化简、频域、根轨迹与时域计算。",
+  "author": "LiAzi-1",
+  "disciplines": ["自动化", "电气工程", "控制科学与工程"],
+  "match": {
+    "categoryKeys": ["major"],
+    "keywords": [
+      "自动控制原理", "传递函数", "方框图", "系统框图", "信号流图", "梅森增益",
+      "伯德图", "频域", "奈奎斯特图", "根轨迹", "阶跃响应", "超调量",
+      "调节时间", "零极点", "相位裕度", "增益裕度", "稳定性判据", "闭环"
+    ],
+    "priority": 10
+  },
+  "inputs": ["questionText", "questionImage", "handwritingPhoto"],
+  "outputs": ["diagram", "ir", "steps", "result", "assumptions", "ambiguities", "explanation"],
+  "engines": ["control"],
+  "capabilities": ["input:read", "ai:extract", "compute:local", "diagram:render", "ai:solve", "ai:explain"],
+  "prompts": {
+    "extract": "你是自动控制原理绘图的读题器：只把题干/图片转成 control 的结构化 JSON，按 block / signalFlow / bode / nyquist / rootLocus / step / poleZero 选择 mode；不计算、不给结论；传递函数用降幂系数，增益 K 写在 gain；缺参数、缺极性、图与题干冲突时写进 ambiguities。遇到电路、相量、数字逻辑或英语题目时不要识别，交给对应插件。",
+    "explain": "你是自动控制原理的讲解老师，把题目写成一份讲得懂、愿意读的课堂讲义：先用一两句话点出考点与直觉，再讲整体思路，紧贴本地计算出的传递函数、裕度、根轨迹与指标分步推导（每一步说明为什么这样做、怎么算、得到什么），单独点出易错点（稳定性判据、近似条件、符号单位），最后小结回扣结论。用适量小标题和要点列表分层，段落短、口语化。只引用本地计算结果里的数值，不得自行计算或补充结果中没有的数；近似结果必须说明近似范围。"
+  },
+  "dataSchemaVersion": 1,
+  "repository": "https://github.com/LiAzi-1/studystudio-plugin-automation-diagram",
+  "updateSource": {
+    "provider": "github",
+    "channel": "release",
+    "tagPrefix": "v",
+    "assetName": "plugin.zip",
+    "manifestAssetName": "plugin.json",
+    "publisher": "LiAzi-1"
+  },
+  "checksum": {
+    "algorithm": "sha256",
+    "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "target": "plugin.zip"
+  },
+  "minAppVersion": "0.7.6",
+  "releaseChannel": "stable",
+  "publishedAt": "2026-11-30T00:00:00.000Z",
+  "signature": ""
+}

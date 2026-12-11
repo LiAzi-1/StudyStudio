@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("openexam", {
+
   setTheme: (theme) => {
     if (theme === "dark" || theme === "light") {
       document.documentElement.dataset.theme = theme;
@@ -13,11 +14,14 @@ contextBridge.exposeInMainWorld("openexam", {
     getQuestions: (paperId, limit) => ipcRenderer.invoke("db:getQuestions", paperId, limit),
     getQuestionsByIds: (ids) => ipcRenderer.invoke("db:getQuestionsByIds", ids),
     savePracticeRecord: (record) => ipcRenderer.invoke("db:savePracticeRecord", record),
-    getPracticeRecords: () => ipcRenderer.invoke("db:getPracticeRecords"),
+    getPracticeRecords: (options) => ipcRenderer.invoke("db:getPracticeRecords", options),
+    getPracticeRecordsPage: (options) => ipcRenderer.invoke("db:getPracticeRecordsPage", options),
+    repairPracticeRecords: (input) => ipcRenderer.invoke("db:repairPracticeRecords", input),
     addWrongQuestion: (data) => ipcRenderer.invoke("db:addWrongQuestion", data),
     getWrongQuestions: (options) => ipcRenderer.invoke("db:getWrongQuestions", options),
     getWrongQuestionById: (id) => ipcRenderer.invoke("db:getWrongQuestionById", id),
     saveCustomWrongQuestion: (input) => ipcRenderer.invoke("db:saveCustomWrongQuestion", input),
+    updateWrongQuestionTaxonomy: (input) => ipcRenderer.invoke("db:updateWrongQuestionTaxonomy", input),
     reviewWrongQuestion: (input) => ipcRenderer.invoke("db:reviewWrongQuestion", input),
     removeWrongQuestion: (input) => ipcRenderer.invoke("db:removeWrongQuestion", input),
     addWrongImage: (input) => ipcRenderer.invoke("wrong:addImage", input),
@@ -67,19 +71,31 @@ contextBridge.exposeInMainWorld("openexam", {
     searchAIChatSessions: (query, limit) => ipcRenderer.invoke("db:searchAIChatSessions", query, limit),
     setAIChatSessionPinned: (sessionId, pinned) => ipcRenderer.invoke("db:setAIChatSessionPinned", sessionId, pinned),
     deleteAIChatSession: (sessionId) => ipcRenderer.invoke("db:deleteAIChatSession", sessionId),
-    exportAllData: () => ipcRenderer.invoke("db:exportAllData"),
-    exportBackupFile: (clientState) => ipcRenderer.invoke("db:exportBackupFile", clientState),
+    exportAllData: (options) => ipcRenderer.invoke("db:exportAllData", options),
+    exportBackupFile: (clientState, options) => ipcRenderer.invoke("db:exportBackupFile", clientState, options),
     importBackupFile: () => ipcRenderer.invoke("db:importBackupFile"),
     listLocalBackups: () => ipcRenderer.invoke("db:listLocalBackups"),
     createLocalBackup: () => ipcRenderer.invoke("db:createLocalBackup"),
     restoreLocalBackup: (name) => ipcRenderer.invoke("db:restoreLocalBackup", name),
-    resetUserData: () => ipcRenderer.invoke("db:resetUserData"),
+    resetUserData: (options) => ipcRenderer.invoke("db:resetUserData", options),
     clearAllData: () => ipcRenderer.invoke("db:clearAllData"),
+  },
+
+  // 数据迁移进度：启动时同步执行，渲染层可等待就绪
+  migration: {
+    waitReady: () => ipcRenderer.invoke("migration:waitReady"),
+    onProgress: (callback) => {
+      const listener = (event, payload) => callback?.(payload);
+      ipcRenderer.on("migration:progress", listener);
+      return () => ipcRenderer.removeListener("migration:progress", listener);
+    },
   },
 
   // 题目答案：文字/图片补充（图片落盘到 question-assets，只在库里存引用）
   question: {
     updateAnswer: (input = {}) => ipcRenderer.invoke("question:updateAnswer", input),
+    updateTaxonomy: (input = {}) => ipcRenderer.invoke("question:updateTaxonomy", input),
+    updateContent: (input = {}) => ipcRenderer.invoke("question:updateContent", input),
     aiAnswer: (input = {}) => ipcRenderer.invoke("question:aiAnswer", input),
     addAnswerImage: (input = {}) => ipcRenderer.invoke("question:addAnswerImage", input),
     removeAnswerImage: (input = {}) => ipcRenderer.invoke("question:removeAnswerImage", input),
@@ -89,6 +105,177 @@ contextBridge.exposeInMainWorld("openexam", {
   review: {
     getTodayQueue: () => ipcRenderer.invoke("review:getTodayQueue"),
     addToday: (id) => ipcRenderer.invoke("review:addToday", id),
+  },
+
+  // 中译英复习卡片（独立数据域，不影响题库 / 错题本 / 笔记）
+  translationReview: {
+    importFile: (options) => ipcRenderer.invoke("translation:import", options),
+    importPath: (filePath, options) => ipcRenderer.invoke("translation:importPath", { filePath, ...(options || {}) }),
+    listDecks: () => ipcRenderer.invoke("translation:listDecks"),
+    listTags: () => ipcRenderer.invoke("translation:listTags"),
+    listCards: (filters) => ipcRenderer.invoke("translation:listCards", filters),
+    listCardsPage: (filters) => ipcRenderer.invoke("translation:listCardsPage", filters),
+    getQueue: (options) => ipcRenderer.invoke("translation:getQueue", options),
+    getStats: () => ipcRenderer.invoke("translation:getStats"),
+    submitReview: (input) => ipcRenderer.invoke("translation:submitReview", input),
+    getWrongBook: () => ipcRenderer.invoke("translation:getWrongBook"),
+    resetWrongCount: (payload) => ipcRenderer.invoke("translation:resetWrongCount", payload),
+    resetSubject: (subject) => ipcRenderer.invoke("translation:resetSubject", subject),
+    getCategoryStats: () => ipcRenderer.invoke("translation:getCategoryStats"),
+    setCategory: (payload) => ipcRenderer.invoke("translation:setCategory", payload),
+    setStar: (payload) => ipcRenderer.invoke("translation:setStar", payload),
+    updateCard: (payload) => ipcRenderer.invoke("translation:updateCard", payload),
+    deleteCard: (payload) => ipcRenderer.invoke("translation:deleteCard", payload),
+    reclassify: () => ipcRenderer.invoke("translation:reclassify"),
+    aiStatus: () => ipcRenderer.invoke("translation:aiStatus"),
+    aiEnrich: (payload) => ipcRenderer.invoke("translation:aiEnrich", payload),
+    candidates: (payload) => ipcRenderer.invoke("translation:candidates", payload),
+    confirmCandidates: (payload) => ipcRenderer.invoke("translation:confirmCandidates", payload),
+    purgeLegacy: (payload) => ipcRenderer.invoke("translation:purgeLegacy", payload),
+    rebuild: (payload) => ipcRenderer.invoke("translation:rebuild", payload),
+    getViewPosition: () => ipcRenderer.invoke("translation:viewPositionGet"),
+    setViewPosition: (value) => ipcRenderer.invoke("translation:viewPositionSet", value),
+    practice: {
+      open: (payload) => ipcRenderer.invoke("translation:practiceSession", payload),
+      question: (payload) => ipcRenderer.invoke("translation:practiceQuestion", payload),
+      submit: (payload) => ipcRenderer.invoke("translation:practiceSubmit", payload),
+      skip: (payload) => ipcRenderer.invoke("translation:practiceSkip", payload),
+      close: (payload) => ipcRenderer.invoke("translation:practiceClose", payload),
+      stats: (payload) => ipcRenderer.invoke("translation:practiceStats", payload),
+      exportCsv: (payload) => ipcRenderer.invoke("translation:practiceExport", payload),
+    },
+    template: {
+      list: (payload) => ipcRenderer.invoke("translation:templateList", payload),
+      save: (payload) => ipcRenderer.invoke("translation:templateSave", payload),
+      archive: (payload) => ipcRenderer.invoke("translation:templateArchive", payload),
+      preview: (payload) => ipcRenderer.invoke("translation:templatePreview", payload),
+      apply: (payload) => ipcRenderer.invoke("translation:templateApply", payload),
+      rollback: (payload) => ipcRenderer.invoke("translation:templateRollback", payload),
+    },
+    rating: {
+      override: (payload) => ipcRenderer.invoke("translation:ratingOverride", payload),
+      undo: (payload) => ipcRenderer.invoke("translation:ratingUndo", payload),
+      stats: (payload) => ipcRenderer.invoke("translation:ratingStats", payload),
+    },
+    note: {
+      set: (payload) => ipcRenderer.invoke("translation:noteSet", payload),
+      get: (payload) => ipcRenderer.invoke("translation:noteGet", payload),
+      orphans: (payload) => ipcRenderer.invoke("translation:noteOrphans", payload),
+      claim: (payload) => ipcRenderer.invoke("translation:noteClaim", payload),
+    },
+    tree: {
+      get: (payload) => ipcRenderer.invoke("translation:treeGet", payload),
+      enrich: (payload) => ipcRenderer.invoke("translation:treeEnrich", payload),
+    },
+    card: {
+      promote: (payload) => ipcRenderer.invoke("translation:cardPromote", payload),
+    },
+    sentence: {
+      breakdown: (payload) => ipcRenderer.invoke("translation:sentenceBreakdown", payload),
+      breakdownText: (payload) => ipcRenderer.invoke("translation:sentenceBreakdownText", payload),
+    },
+    quiz: {
+      start: (payload) => ipcRenderer.invoke("quiz:start", payload),
+      coverage: (payload) => ipcRenderer.invoke("quiz:coverage", payload),
+      submit: (payload) => ipcRenderer.invoke("quiz:submit", payload),
+      skip: (payload) => ipcRenderer.invoke("quiz:skip", payload),
+      finish: (payload) => ipcRenderer.invoke("quiz:finish", payload),
+      abandon: (payload) => ipcRenderer.invoke("quiz:abandon", payload),
+      resume: () => ipcRenderer.invoke("quiz:resume"),
+      recordTyping: (payload) => ipcRenderer.invoke("quiz:recordTyping", payload),
+      listTyped: (payload) => ipcRenderer.invoke("quiz:listTyped", payload),
+    },
+    // 真题卷（PDF / Word）导入、标记与加入词库
+    paper: {
+      importFile: (options) => ipcRenderer.invoke("paper:import", options),
+      answerImport: (options) => ipcRenderer.invoke("paper:answerImport", options),
+      answerImportPath: (payload) => ipcRenderer.invoke("paper:answerImportPath", payload),
+      importPath: (filePath, options) => ipcRenderer.invoke("paper:importPath", { filePath, ...(options || {}) }),
+      list: () => ipcRenderer.invoke("paper:list"),
+      get: (payload) => ipcRenderer.invoke("paper:get", payload),
+      remove: (payload) => ipcRenderer.invoke("paper:delete", payload),
+      addMark: (payload) => ipcRenderer.invoke("paper:addMark", payload),
+      removeMark: (payload) => ipcRenderer.invoke("paper:removeMark", payload),
+      addToDeck: (payload) => ipcRenderer.invoke("paper:addToDeck", payload),
+      overview: (payload) => ipcRenderer.invoke("paper:overview", payload),
+      block: (payload) => ipcRenderer.invoke("paper:block", payload),
+      reviewList: (payload) => ipcRenderer.invoke("paper:reviewList", payload),
+      reviewUpdate: (payload) => ipcRenderer.invoke("paper:reviewUpdate", payload),
+      reExtract: (payload) => ipcRenderer.invoke("paper:reExtract", payload),
+      markAdd: (payload) => ipcRenderer.invoke("paper:markAdd", payload),
+      markRemove: (payload) => ipcRenderer.invoke("paper:markRemove", payload),
+      markRevert: (payload) => ipcRenderer.invoke("paper:markRevert", payload),
+      markInfo: (payload) => ipcRenderer.invoke("paper:markInfo", payload),
+      markedWords: () => ipcRenderer.invoke("paper:markedWords", {}),
+      wordInfo: (payload) => ipcRenderer.invoke("paper:wordInfo", payload),
+      wordEnrich: (payload) => ipcRenderer.invoke("paper:wordEnrich", payload),
+      markAddToDeck: (payload) => ipcRenderer.invoke("paper:markAddToDeck", payload),
+      sentenceMark: (payload) => ipcRenderer.invoke("paper:sentenceMark", payload),
+      sentences: (payload) => ipcRenderer.invoke("paper:sentences", payload),
+      sentenceZhSave: (payload) => ipcRenderer.invoke("paper:sentenceZhSave", payload),
+      sentenceDelete: (payload) => ipcRenderer.invoke("paper:sentenceDelete", payload),
+      sentenceParse: (payload) => ipcRenderer.invoke("paper:sentenceParse", payload),
+      sentenceStatus: (payload) => ipcRenderer.invoke("paper:sentenceStatus", payload),
+      sentenceGrade: (payload) => ipcRenderer.invoke("paper:sentenceGrade", payload),
+      practiceOpen: (payload) => ipcRenderer.invoke("paper:practiceOpen", payload),
+      practiceNext: (payload) => ipcRenderer.invoke("paper:practiceNext", payload),
+      practiceSubmit: (payload) => ipcRenderer.invoke("paper:practiceSubmit", payload),
+      practiceSkip: (payload) => ipcRenderer.invoke("paper:practiceSkip", payload),
+      practiceClose: (payload) => ipcRenderer.invoke("paper:practiceClose", payload),
+      practiceStats: (payload) => ipcRenderer.invoke("paper:practiceStats", payload),
+      rename: (payload) => ipcRenderer.invoke("paper:rename", payload),
+      deckEnsure: (payload) => ipcRenderer.invoke("paper:deckEnsure", payload),
+      deckRemove: (payload) => ipcRenderer.invoke("paper:deckRemove", payload),
+      deckSplitPreview: (payload) => ipcRenderer.invoke("paper:deckSplitPreview", payload),
+      deckSplitApply: (payload) => ipcRenderer.invoke("paper:deckSplitApply", payload),
+      deckSplitRollback: (payload) => ipcRenderer.invoke("paper:deckSplitRollback", payload),
+      deckSplitBatches: (payload) => ipcRenderer.invoke("paper:deckSplitBatches", payload),
+      exampleList: (payload) => ipcRenderer.invoke("paper:exampleList", payload),
+      exampleLink: (payload) => ipcRenderer.invoke("paper:exampleLink", payload),
+      exampleDelete: (payload) => ipcRenderer.invoke("paper:exampleDelete", payload),
+      exampleUpdate: (payload) => ipcRenderer.invoke("paper:exampleUpdate", payload),
+      exampleAdd: (payload) => ipcRenderer.invoke("paper:exampleAdd", payload),
+      exampleSuggest: (payload) => ipcRenderer.invoke("paper:exampleSuggest", payload),
+      exampleGenerate: (payload) => ipcRenderer.invoke("paper:exampleGenerate", payload),
+      exampleCategory: (payload) => ipcRenderer.invoke("paper:exampleCategory", payload),
+      answers: (payload) => ipcRenderer.invoke("paper:answers", payload),
+      exampleRepair: (payload) => ipcRenderer.invoke("paper:answerExampleRepair", payload),
+      recommendGenerate: (payload) => ipcRenderer.invoke("paper:recommendGenerate", payload),
+      importAiExtract: (payload) => ipcRenderer.invoke("paper:importAiExtract", payload),
+      importAiCommit: (payload) => ipcRenderer.invoke("paper:importAiCommit", payload),
+      recommendList: (payload) => ipcRenderer.invoke("paper:recommendList", payload),
+      recommendConfirm: (payload) => ipcRenderer.invoke("paper:recommendConfirm", payload),
+      recommendEdit: (payload) => ipcRenderer.invoke("paper:recommendEdit", payload),
+      recommendDelete: (payload) => ipcRenderer.invoke("paper:recommendDelete", payload),
+      recommendAdd: (payload) => ipcRenderer.invoke("paper:recommendAdd", payload),
+    },
+    // 写作模块：标记写作词汇 → 词库 / 积累本（记录出自哪篇作文）
+    writing: {
+      addWord: (payload) => ipcRenderer.invoke("writing:addWord", payload),
+      addWordAuto: (payload) => ipcRenderer.invoke("writing:addWordAuto", payload),
+      addToDeck: (payload) => ipcRenderer.invoke("writing:addToDeck", payload),
+      marks: () => ipcRenderer.invoke("writing:marks"),
+      removeWord: (payload) => ipcRenderer.invoke("writing:removeWord", payload),
+      listTemplates: () => ipcRenderer.invoke("writing:listTemplates"),
+      importTemplate: (payload) => ipcRenderer.invoke("writing:importTemplate", payload),
+      deleteTemplate: (payload) => ipcRenderer.invoke("writing:deleteTemplate", payload),
+      parseTemplate: (payload) => ipcRenderer.invoke("writing:parseTemplate", payload),
+      autoImport: (payload) => ipcRenderer.invoke("writing:autoImport", payload),
+      extractDocx: (payload) => ipcRenderer.invoke("writing:extractDocx", payload),
+      forceEnglishIme: () => ipcRenderer.invoke("writing:forceEnglishIme"),
+    },
+  },
+
+  // 英语学习插件：数据源 / 自检 / 一键修复
+  english: {
+    readSource: () => ipcRenderer.invoke("english:readSource"),
+    doctor: {
+      check: () => ipcRenderer.invoke("english:doctor"),
+      action: (payload) => ipcRenderer.invoke("english:doctor:action", payload),
+    },
+    speech: {
+      speak: (payload) => ipcRenderer.invoke("english:speech:speak", payload),
+    },
   },
 
   // 每日一练
@@ -116,6 +303,7 @@ contextBridge.exposeInMainWorld("openexam", {
   // 笔记与知识库
   note: {
     save: (input) => ipcRenderer.invoke("note:save", input),
+    saveBatch: (input) => ipcRenderer.invoke("note:saveBatch", input),
     list: (options) => ipcRenderer.invoke("note:list", options),
     get: (id) => ipcRenderer.invoke("note:get", id),
     remove: (id) => ipcRenderer.invoke("note:delete", id),
@@ -123,11 +311,14 @@ contextBridge.exposeInMainWorld("openexam", {
     candidates: (options) => ipcRenderer.invoke("note:candidates", options),
     planEdit: (input) => ipcRenderer.invoke("note:planEdit", input),
     applyEdit: (input) => ipcRenderer.invoke("note:applyEdit", input),
+    classify: (input) => ipcRenderer.invoke("note:classify", input),
     tags: () => ipcRenderer.invoke("note:tags"),
     tree: () => ipcRenderer.invoke("note:tree"),
+    modules: (subjectId) => ipcRenderer.invoke("note:modules", subjectId),
     tutor: (input) => ipcRenderer.invoke("note:tutor", input),
     addImage: (input) => ipcRenderer.invoke("note:addImage", input),
     removeImage: (input) => ipcRenderer.invoke("note:removeImage", input),
+    solveFigure: (ir) => ipcRenderer.invoke("note:solveFigure", ir),
   },
 
   // Obsidian 联动：笔记双向同步 / 知识地图 / 仓库设置
@@ -210,6 +401,41 @@ contextBridge.exposeInMainWorld("openexam", {
     updateMessageMeta: (input = {}) => ipcRenderer.invoke("aiChat:updateMessageMeta", input),
     setSessionContext: (input = {}) => ipcRenderer.invoke("aiChat:setSessionContext", input),
     saveSessionAnalysis: (input = {}) => ipcRenderer.invoke("aiChat:saveSessionAnalysis", input),
+    // 另一个窗口往同一会话里写了消息：本窗口要重新拉一次，避免两边记忆看起来不同步
+    onSessionTouched: (handler) => {
+      if (typeof handler !== "function") return () => {};
+      const listener = (_event, payload) => handler(payload);
+      ipcRenderer.on("aiChat:sessionTouched", listener);
+      return () => ipcRenderer.removeListener("aiChat:sessionTouched", listener);
+    },
+  },
+
+  /**
+   * 学科分析独立窗口。
+   * 窗口进程启动时带一次性 token，seed 留在主进程内存里按 token 取，
+   * 避免把整道题的图片塞进 URL。
+   */
+  analysisWindow: (() => {
+    const arg = (process.argv || []).find((item) => String(item).startsWith("--openexam-analysis-token="));
+    const token = arg ? String(arg).split("=").slice(1).join("=") : "";
+    return {
+      isAnalysisWindow: Boolean(token),
+      token,
+      open: (payload = {}) => ipcRenderer.invoke("analysis:openWindow", payload),
+      getLaunch: () => (token
+        ? ipcRenderer.invoke("analysis:launch", token)
+        : Promise.resolve({ success: false, error: "not-analysis-window" })),
+      returnToChat: (payload = {}) => ipcRenderer.invoke("analysis:returnToChat", payload),
+      close: () => ipcRenderer.invoke("analysis:closeWindow"),
+    };
+  })(),
+
+  // 主窗口监听：分析窗口要求「回到同一个 AI 会话」
+  onAnalysisReturnToChat: (handler) => {
+    if (typeof handler !== "function") return () => {};
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on("analysis:returnToChat", listener);
+    return () => ipcRenderer.removeListener("analysis:returnToChat", listener);
   },
 
   // 手机扫码传图（临时局域网服务，用完即关）
@@ -279,23 +505,96 @@ contextBridge.exposeInMainWorld("openexam", {
   // 学科分析插件：列表 / 启停 / 导入 / 结构化识别 / 计算 / 讲解
   plugins: {
     list: () => ipcRenderer.invoke("plugins:list"),
+    listAiActions: () => ipcRenderer.invoke("plugins:listAiActions"),
+    executeAiAction: (payload) => ipcRenderer.invoke("plugins:executeAiAction", payload),
     devMode: () => ipcRenderer.invoke("plugins:devMode"),
     detail: (id) => ipcRenderer.invoke("plugins:detail", id),
     forSubject: (subjectId) => ipcRenderer.invoke("plugins:forSubject", subjectId),
     setEnabled: (id, enabled) => ipcRenderer.invoke("plugins:setEnabled", { id, enabled }),
     importFile: () => ipcRenderer.invoke("plugins:import"),
     importFromPath: (filePath) => ipcRenderer.invoke("plugins:importFile", filePath),
-    remove: (id) => ipcRenderer.invoke("plugins:remove", id),
+    remove: (id, options = {}) => ipcRenderer.invoke("plugins:remove", { id, ...options }),
+    restore: (payload) => ipcRenderer.invoke("plugins:restore", typeof payload === "string" ? { id: payload } : payload),
+    inspect: (id) => ipcRenderer.invoke("plugins:inspect", id),
+    deleted: () => ipcRenderer.invoke("plugins:deleted"),
+    purgeDeleted: (id) => ipcRenderer.invoke("plugins:purgeDeleted", { id }),
+    rootInfo: () => ipcRenderer.invoke("plugins:rootInfo"),
+    bundledStatus: () => ipcRenderer.invoke("plugins:bundledStatus"),
+    seedBundled: (payload) => ipcRenderer.invoke("plugins:seedBundled", payload),
+    updateBundled: (payload) => ipcRenderer.invoke("plugins:updateBundled", payload),
+    migrationPlan: () => ipcRenderer.invoke("plugins:migrationPlan"),
+    migrate: (payload = {}) => ipcRenderer.invoke("plugins:migrate", payload),
+    migrationLast: () => ipcRenderer.invoke("plugins:migrationLast"),
+    migrationRollback: (payload = {}) => ipcRenderer.invoke("plugins:migrationRollback", payload),
+    repoList: () => ipcRenderer.invoke("plugins:repoList"),
+    checkUpdates: (payload = {}) => ipcRenderer.invoke("plugins:checkUpdates", payload),
+    installFromRepo: (payload = {}) => ipcRenderer.invoke("plugins:installFromRepo", payload),
+    installLocalPackage: (payload = {}) => ipcRenderer.invoke("plugins:installLocalPackage", payload),
+    autoImport: (payload = {}) => ipcRenderer.invoke("plugins:autoImport", payload),
+    update: (payload = {}) => ipcRenderer.invoke("plugins:update", payload),
     extract: (payload) => ipcRenderer.invoke("plugins:extract", payload),
     solve: (payload) => ipcRenderer.invoke("plugins:solve", payload),
+    transform: (payload) => ipcRenderer.invoke("plugins:transform", payload),
+    solvePower: (payload) => ipcRenderer.invoke("plugins:solvePower", payload),
     explain: (payload) => ipcRenderer.invoke("plugins:explain", payload),
     assist: (payload) => ipcRenderer.invoke("plugins:assist", payload),
+    orchestrate: (payload = {}) => ipcRenderer.invoke("plugins:orchestrate", payload),
+    onOrchestrateEvent: (handler) => {
+      const listener = (_event, data) => handler(data);
+      ipcRenderer.on("plugins:orchestrate:event", listener);
+      return () => ipcRenderer.removeListener("plugins:orchestrate:event", listener);
+    },
+  },
+
+  // 存储与同步：学习数据根（只读）/ 插件根 / 同步根
+  storage: {
+    getConfig: () => ipcRenderer.invoke("storage:getConfig"),
+    validateRoot: (payload) => ipcRenderer.invoke("storage:validateRoot", payload),
+    setPluginRoot: (payload) => ipcRenderer.invoke("storage:setPluginRoot", payload),
+    setSyncRoot: (payload) => ipcRenderer.invoke("storage:setSyncRoot", payload),
+    initPluginRoot: (payload) => ipcRenderer.invoke("storage:initPluginRoot", payload),
+    chooseDirectory: (payload) => ipcRenderer.invoke("storage:chooseDirectory", payload),
+    openRoot: (payload) => ipcRenderer.invoke("storage:openRoot", payload),
+    translationStatus: () => ipcRenderer.invoke("storage:translationStatus"),
+    migrateTranslation: (payload) => ipcRenderer.invoke("storage:migrateTranslation", payload),
+    planMigration: () => ipcRenderer.invoke("storage:planMigration"),
+    runMigration: (payload) => ipcRenderer.invoke("storage:runMigration", payload),
+    lastMigration: () => ipcRenderer.invoke("storage:lastMigration"),
+    rollbackMigration: (payload) => ipcRenderer.invoke("storage:rollbackMigration", payload),
+    cleanupEmptyLegacyTables: () => ipcRenderer.invoke("storage:cleanupEmptyLegacyTables"),
+    trashList: () => ipcRenderer.invoke("storage:trashList"),
+    trashRestore: (id) => ipcRenderer.invoke("storage:trashRestore", { id }),
+    trashRemove: (id) => ipcRenderer.invoke("storage:trashRemove", { id }),
+  },
+
+  // 移动端互通：局域网 HTTP 网关（手机浏览器扫码学习）
+  interop: {
+    start: () => ipcRenderer.invoke("interop:start"),
+    stop: () => ipcRenderer.invoke("interop:stop"),
+    status: () => ipcRenderer.invoke("interop:status"),
+    refreshCode: () => ipcRenderer.invoke("interop:refreshCode"),
+    revokeDevices: () => ipcRenderer.invoke("interop:revokeDevices"),
+    setAllowPublic: (value) => ipcRenderer.invoke("interop:setAllowPublic", Boolean(value)),
+  },
+
+  // 双端同步：个人云盘同步目录 / 局域网共享
+  sync: {
+    getStatus: () => ipcRenderer.invoke("sync:getStatus"),
+    run: (payload) => ipcRenderer.invoke("sync:run", payload),
+    setSessionSync: (payload) => ipcRenderer.invoke("sync:setSessionSync", payload),
+    openConflicts: () => ipcRenderer.invoke("sync:openConflicts"),
+  },
+
+  // 题目资产：把 openexam-asset:// 引用读成多模态请求可用的 base64
+  assets: {
+    toBase64: (url) => ipcRenderer.invoke("assets:toBase64", url),
   },
 
   // 题目级分析缓存：同题复用分析结果（不重复读题 / 不重复求解）
   analysis: {
     getCache: (payload = {}) => ipcRenderer.invoke("analysis:getCache", payload),
     saveCache: (payload = {}) => ipcRenderer.invoke("analysis:saveCache", payload),
+    deleteCache: (payload = {}) => ipcRenderer.invoke("analysis:deleteCache", payload),
   },
 
   // 运行环境：MinerU / Python 真实检测 + 一键安装，Obsidian 安装状态

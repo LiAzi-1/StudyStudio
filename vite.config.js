@@ -47,7 +47,13 @@ module.exports = defineConfig({
   root: path.resolve(__dirname, "src/renderer"),
   build: {
     outDir: path.resolve(__dirname, "dist"),
-    emptyOutDir: true
+    emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, "src/renderer/index.html"),
+        mobile: path.resolve(__dirname, "src/renderer/mobile.html")
+      }
+    }
   },
   server: {
     // 必须写死 127.0.0.1。不写的话 Vite 5 在这台机器上只监听 IPv6（[::1]），

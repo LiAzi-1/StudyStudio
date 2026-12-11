@@ -14,6 +14,7 @@
 
 const { buildSubjectSkillBlock } = require('../shared/goodLearningSkill.js');
 const { MATH_STYLE_PROMPT, normalizeMath } = require('../shared/mathStyle.js');
+const aiActionRegistry = require('./plugins/aiActionRegistry.js');
 
 // 模型忘了写 </action> 也要能救回来：闭合标签缺失时按「到文末」处理
 const ACTION_BLOCK_PATTERN = /<action>([\s\S]*?)(?:<\/action>|$)/i;
@@ -57,6 +58,7 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
 当你判断需要落库或改计划时，在回复的最后单独输出一个 <action> 块，里面放一个 JSON 对象。
 除了这个块，正文里不要出现任何 JSON。
 
+
 ### 1. 录入题库
 {
   "type": "import_questions",
@@ -84,6 +86,7 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
 ### 2. 录入错题
 {
   "type": "add_wrong_questions",
+  "subjectId": "当前科目 id，可省略",
   "questions": [
     {
       "type": "single",
@@ -92,10 +95,15 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
       "answer": "B",
       "userAnswer": "A",
       "analysis": "为什么错、正确思路是什么",
-      "reason": "一句话错因，如「概念混淆」"
+      "reason": "一句话错因，如「概念混淆」",
+      "category": "当前科目分类，可省略",
+      "subCategory": "题目所属知识模块；判断不出就留空，不要猜"
     }
   ]
 }
+- 未写 subjectId 时，系统会使用当前对话绑定的科目
+- subCategory 优先用当前科目知识清单里的模块名；没有清单或对话里也判断不出时留空，系统会归入「未分类」并在出处标注 AI 添加和对话来源
+- 不要把章节名、书名或题干关键词硬填成模块；不确定就不填
 
 ### 3. 调整计划
 {
@@ -116,14 +124,24 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
   "type": "write_notes",
   "subjectId": "当前科目 id，可省略",
   "notes": [
-    { "kind": "summary", "title": "笔记标题", "content": "Markdown 正文" }
+    { "kind": "summary", "title": "笔记标题", "moduleNo": 6, "module": "控制系统的频域分析与设计", "content": "Markdown 正文" }
   ]
 }
 - kind 只能是 knowledge（知识清单）/ plan（学习计划）/ daily（每日学习）/ summary（阶段总结）
-- content 只写用户本轮要求的内容范围。用户只要知识点总结时，只写该知识点的总结，不要写成每日学习、学习计划或知识清单，也不要附加拓展、延伸阅读、学习建议、下一步安排或鼓励语
-- 不要为了凑长度补充用户没问的知识；资料没覆盖的部分直接不写
-- 单篇 content 控制在 4000 字以内；内容更长就拆成多篇，不要写超长单篇（会被输出上限截断）
-- 整本科目的知识清单不要用这个动作手写，改用下面的 generate_inventory
+- **分类是必做项**：moduleNo 填当前科目知识清单里「## 模块 N」的编号，module 填该模块标题
+  - 用户点名了章节（「第 6 章」「频域分析」「根轨迹那一章」）时，必须从知识清单模块里找到对应编号填上，不要留空
+  - 内容明显落在某一章时也要填；整科通用的学习计划 / 阶段总结才留空
+  - moduleNo 与 module 必须和知识清单里的模块号、标题一致，不要自己编号、不要编造模块
+  - 不确定属于哪一章就留空，系统会按标题与正文自动匹配，不要硬猜
+- **应试笔记不是知识点罗列**，默认按这个结构组织（按实际内容取舍，但「例题」不能省）：
+  1. 开头一句话：这章要解决哪类题
+  2. 概念 / 公式：先给教材原图（有图时），再解释它描述什么
+  3. 解题步骤：把公式落成可执行步骤（先算什么、再判断什么）
+  4. **典型例题（至少 1 道）**：优先用上下文「教材例题原文」里的原题，保留题干、数据、配图与答案，写清思路、关键步骤与易错点；教材有例 6-2 就写例 6-2，不要自己另造
+  5. 易错点 / 与其它章节的联系
+- 每条知识点后面都要落到「它能用来解什么题」；只罗列定义、没有例题的笔记不合格
+- 上文有「教材例题原文」时，必须至少引用其中一道；没有时从教材原文里找例题；都找不到就明写「本章教材例题未解析到」，并给一道明确标注「自拟示例」的题，绝不冒称真题
+- **配图**：上下文里若有「教材插图目录」，需要配图时直接照抄清单里的 Markdown 图片行（\`![](openexam-asset://...)\`），URL 原样保留。极坐标图、奈氏图、Bode 图、电路图、等值电路、相量图、曲线图、例题图优先用教材原图，不要用文字描述或 ASCII 图代替，也不要编造清单里没有的图。有图示知识点却没有配图时，要在正文里说明「教材此处无图」，不要假装图示。没有目录时不要凭空写图片链接。
 
 ### 5. 修改已有笔记
 {
@@ -131,6 +149,8 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
   "noteId": "候选清单里的笔记 id，能确定时优先填",
   "titleQuery": "不确定 id 时填笔记标题或关键词",
   "subjectId": "当前科目 id，可省略",
+  "moduleNo": "可省略：把这篇笔记重新归到知识清单的模块 N（用户要求改分类时填）",
+  "module": "可省略：模块标题，与 moduleNo 配套",
   "operation": "replace_section | append_after_section | replace_text | append_to_note",
   "section": "要改的小节标题（前两种操作必填）",
   "find": "replace_text 时要被替换的原文片段，必须与原文完全一致且只出现一次",
@@ -138,6 +158,9 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
 }
 - 只有用户明确要修改已有笔记时才用这个动作；新建笔记仍用 write_notes
 - noteId 只能来自下文「用户的笔记」清单；不确定是哪一篇时，先在正文里问用户选哪一篇，不要猜
+- **只改分类不改正文**：用户说「把这笔记归到第 N 章 / 换个模块 / 重新分类」时，只填 noteId（或 titleQuery）+ moduleNo + module，content 留空
+- 同时要改正文和分类时，先做正文修改，下一轮再单独做分类，不要塞进同一个动作
+- moduleNo / module 必须与知识清单里的模块号、标题一致；不确定模块号就先在正文里问用户，不要编
 - replace_section：只写这一节的正文，不要带小节标题；这一节以外的段落由系统原样保留
 - append_after_section：把 content 插在这一节末尾、下一节标题之前
 - replace_text：用于「把这段重写」；find 必须从笔记原文里原样复制，找不到或多处命中时系统会让用户确认
@@ -168,12 +191,14 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
   "type": "import_textbook_questions",
   "subjectId": "当前科目 id",
   "title": "试卷名称，如：自动控制原理 · 第 2 章 例题与习题",
+  "questionNo": "要点名某一题时填原题号，如 2-19",
   "fromPage": 17,
   "toPage": 83,
   "materialIds": ["指定从哪些补充资料提取时填，省略则全部已就绪资料"],
   "appendToPaperId": "要把题目补录进已有试卷时填它的 id（见当前学习数据的试卷清单），否则省略"
 }
 - 用户要「把教材第 N 章的例题 / 习题导入题库」或「把补充资料里的题摘进题库」时使用，由系统逐段识别原文，不要自己手写题目 JSON
+- 用户点名某一道题（如「第 2 章 2-19」「习题 2-19」）时，把 questionNo 填成 2-19，不要自己猜页码；系统会定位到该题所在页并只提取这一道
 - 有主教材时系统优先用主教材；没有主教材时会从全部已就绪的补充资料里提取，没有指定资料时不用填 materialIds
 - 页码参照知识清单里该章标注的页码范围；没有主教材时 fromPage/toPage 指补充资料自己的页码；不确定就省略，按整份资料提取
 - 同一章分批补录时带上 appendToPaperId，避免多出一份重复试卷
@@ -191,15 +216,15 @@ const ASSISTANT_SYSTEM_PROMPT = `你是学习平台里的「AI 助教」。你�
 - 默认重新分类该科目下全部题目；用户明确说「只补缺失的分类」时把 onlyMissing 设为 true
 - 不要自己在正文里编造章节名或知识点，也不要把分类结果抄一遍
 
-### 9. 打开学科分析插件
+### 9. 打开学科分析插件（统一 AI 工作台自动判题）
 {
-  "type": "run_analysis_plugin",
-  "pluginId": "electrical-analysis"
+  "type": "run_analysis_plugin"
 }
 - 只在 system 里明确列出了可用插件时才能用；插件负责读图、建模、代码计算和画图，你不能自己算、也不能自己画相量图
+- 不需要你选择具体插件、也不要输出 pluginId：统一 AI 工作台会自动判定题型并调用对应插件
 - 用户要求画相量图 / 画轨迹 / 做定性分析（如电机调有功、调励磁、功角与功率因数角变化），或题目已经锁定时，直接调用插件，不要让用户重复贴题
-- 输出这个动作前，可以用一两句话说明将打开哪个插件；不要给出最终数值或完整解题过程
-- 每个插件一次只输出一个动作；用户没有要求分析时不要输出
+- 输出这个动作前，可以用一两句话说明将打开 AI 工作台分析；不要给出最终数值或完整解题过程
+- 用户没有要求分析时不要输出
 
 一次最多输出一个 <action> 块。需要多步操作时，先完成一步，让用户确认后再继续。
 不确定用户是否真的想执行时，用正文问一句，不要输出 <action> 块。
@@ -239,6 +264,22 @@ function buildContextSnapshot(database) {
   const papers = safeCall(() => database.getPapers(), []);
   const wrong = safeCall(() => database.getWrongQuestions({}), []);
   const templates = safeCall(() => database.getTodoTemplates(), []);
+  // 英语学习插件的复习/词库数据独立在插件库：只有插件启用（注册了 english_stats 动作）才读，
+  // 避免没装插件时无端创建插件库文件。
+  const english = safeCall(() => {
+    if (!aiActionRegistry.findAction('english_stats')) return null;
+    const translationReview = require('./translationReview.js');
+    const stats = translationReview.getStats() || {};
+    const decks = (translationReview.listDecks() || []).slice(0, 10).map((deck) => ({
+      id: deck.id,
+      name: deck.name,
+      subject: deck.subject || '',
+    }));
+    const categories = translationReview.getCategoryStats
+      ? (translationReview.getCategoryStats() || [])
+      : [];
+    return { stats, decks, categories };
+  }, null);
 
   const paperList = Array.isArray(papers) ? papers : [];
   const wrongList = Array.isArray(wrong) ? wrong : [];
@@ -292,6 +333,7 @@ function buildContextSnapshot(database) {
     questionCount,
     wrongCount: wrongList.length,
     dueWrongCount: dueWrong,
+    english: english || null,
   };
 }
 
@@ -343,11 +385,39 @@ function formatContext(context = {}) {
     });
   }
 
+  const english = context.english;
+  if (english?.stats) {
+    const stats = english.stats;
+    lines.push(
+      `英语词库：${stats.total || 0} 张卡（新词 ${stats.newCount || 0} / 已学 ${stats.learnedCount || 0}），`
+      + `今日到期 ${stats.dueCount || 0} 张，`
+      + `今日已复习 ${stats.reviewedToday || 0} 张${stats.accuracy === null || stats.accuracy === undefined ? '' : `（正确率 ${stats.accuracy}%）`}，`
+      + `错词 ${stats.wrongCount || 0} 张，星标 ${stats.starredCount || 0} 张。`,
+    );
+    const decks = english.decks || [];
+    if (decks.length) {
+      lines.push('英语词库清单：');
+      decks.forEach((deck) => lines.push(`- [${deck.id}] ${deck.name}${deck.subject ? `｜${deck.subject}` : ''}`));
+    }
+    const rawCategories = english.categories || {};
+    const categories = Array.isArray(rawCategories)
+      ? rawCategories
+      : Object.entries(rawCategories).map(([category, count]) => ({ category, count }));
+    if (categories.length) {
+      const text = categories
+        .map((item) => `${item.category || item.key || '未分类'} ${item.count ?? item.total ?? 0}`)
+        .join(' / ');
+      lines.push(`英语词条分类分布：${text}`);
+    }
+  }
+
   return lines.join('\n');
 }
 
 function buildSystemPrompt(context, subjectBlock = '') {
-  return `${ASSISTANT_SYSTEM_PROMPT}\n\n## 当前学习数据（只读，用于判断，不确定就基于它给建议）\n${formatContext(context)}${subjectBlock}`;
+  const pluginActions = aiActionRegistry.promptBlock();
+  const pluginBlock = pluginActions ? `\n\n## 可用插件动作（仅当对应插件已启用时可用）\n${pluginActions}` : '';
+  return `${ASSISTANT_SYSTEM_PROMPT}\n\n## 当前学习数据（只读，用于判断，不确定就基于它给建议）\n${formatContext(context)}${subjectBlock}${pluginBlock}`;
 }
 
 /* ------------------------------------------------------------ 笔记候选上下文 */
@@ -493,16 +563,35 @@ function buildNotesContext(database, { subjectId, messages } = {}) {
     '- 只改用户点名的小节或原文片段，未涉及的段落由系统原样保留；不要在动作里输出整篇笔记。',
     '- 找不到小节或原文片段时，先问用户，不要整篇重写。',
   ];
+  lines.push('', '本学科知识清单模块（write_notes / edit_note 的 moduleNo 与 module 必须用这里的号和标题）：');
+  try {
+    const subject = subjectId
+      ? require('./subjectManager.js').getSubject(subjectId)
+      : null;
+    const summary = subject?.knowledgeSummary || subject?.knowledge_summary || '';
+    const modules = typeof database.parseInventoryModules === 'function'
+      ? database.parseInventoryModules(summary)
+      : [];
+    if (modules.length) {
+      for (const module of modules.slice(0, 30)) {
+        lines.push(`- ${module.no}. ${module.title}`);
+      }
+    } else {
+      lines.push('- （当前科目还没有知识清单模块：写笔记时不要编造 moduleNo，留空由系统自动匹配）');
+    }
+  } catch (error) {
+    lines.push('- （读取知识清单模块失败：不要编造 moduleNo，留空由系统自动匹配）');
+  }
   if (matches.length) {
     lines.push('', '匹配到的候选（这轮更可能在说这些）：');
     for (const item of matches) {
       const note = item.note;
-      lines.push(`- [${note.id}] 《${note.title}》｜科目：${noteSubjectName(note)}｜更新：${formatNoteTime(note.updatedAt)}｜${note.chars || 0} 字`);
+      lines.push(`- [${note.id}] 《${note.title}》｜科目：${noteSubjectName(note)}｜分类：${noteModuleLabel(note)}｜更新：${formatNoteTime(note.updatedAt)}｜${note.chars || 0} 字`);
     }
   }
   lines.push('', '最近更新的笔记：');
   for (const note of briefs.slice(0, 8)) {
-    lines.push(`- [${note.id}] 《${note.title}》｜科目：${noteSubjectName(note)}｜更新：${formatNoteTime(note.updatedAt)}｜${note.chars || 0} 字`);
+    lines.push(`- [${note.id}] 《${note.title}》｜科目：${noteSubjectName(note)}｜分类：${noteModuleLabel(note)}｜更新：${formatNoteTime(note.updatedAt)}｜${note.chars || 0} 字`);
   }
 
   const primary = targets[0];
@@ -539,6 +628,16 @@ function noteSubjectName(note) {
   } catch {
     return '未知科目';
   }
+}
+
+/** 笔记当前的章节分类标签：供模型判断「要改哪篇 / 要不要重分类」 */
+function noteModuleLabel(note) {
+  const meta = note?.meta && typeof note.meta === 'object' ? note.meta : {};
+  const no = Math.round(Number(meta.moduleNo) || 0);
+  const title = String(meta.module || '').trim();
+  if (no > 0 && title) return `第 ${no} 章 ${title}`;
+  if (title) return title;
+  return '未归类';
 }
 
 function formatNoteTime(value) {
@@ -628,13 +727,17 @@ function normalizeQuestionItem(item = {}) {
 function normalizeAction(action) {
   if (!action || typeof action !== 'object') return null;
   const type = String(action.type || '').trim();
+  const pluginAction = aiActionRegistry.findAction(type);
+  if (pluginAction) return pluginAction.normalize ? pluginAction.normalize(action) : action;
   if (!ACTION_TYPES.includes(type)) return null;
 
   if (type === 'run_analysis_plugin') {
     const pluginId = String(action.pluginId || '').trim().slice(0, 64);
-    if (!pluginId) return null;
+    // 自动判题：未带 pluginId 时放行，由统一 AI 工作台自动判定题型并驱动对应插件
+    if (!pluginId) return { type, pluginId: '', auto: true };
     return { type, pluginId };
   }
+
 
   if (type === 'import_questions') {
     const questions = (Array.isArray(action.questions) ? action.questions : [])
@@ -664,7 +767,7 @@ function normalizeAction(action) {
       })
       .filter(Boolean);
     if (!questions.length) return null;
-    return { type, questions };
+    return { type, subjectId: subjectIdOrEmpty(action.subjectId), questions };
   }
 
   const ops = (Array.isArray(action.ops) ? action.ops : [])
@@ -705,7 +808,17 @@ function normalizeWriteNotesAction(action) {
       const kind = ['knowledge', 'plan', 'daily', 'summary'].includes(String(note.kind || ''))
         ? String(note.kind)
         : 'summary';
-      return { kind, title, content };
+      // 章节分类：模型给出模块号/模块名就带着，落库后由主进程校验；
+      // 只接受正整数的号，其余（"第6章"、null）交给自动匹配。
+      const moduleNo = Math.round(Number(note.moduleNo) || 0);
+      const module = String(note.module || '').trim().slice(0, 80);
+      return {
+        kind,
+        title,
+        content,
+        moduleNo: moduleNo > 0 ? moduleNo : null,
+        module,
+      };
     })
     .filter(Boolean);
   if (!notes.length) return null;
@@ -723,7 +836,13 @@ function normalizeEditNoteAction(action) {
     ? String(action.operation).trim()
     : 'replace_section';
   const content = mathText(action?.content ?? '').trim();
-  if (!content) return null;
+  const moduleNo = Math.round(Number(action?.moduleNo) || 0);
+  const module = String(action?.module || '').trim().slice(0, 80);
+  const hasModule = moduleNo > 0 || Boolean(module);
+  // 只改分类：content 留空、给了模块信息。正文修改与分类不混在同一个动作里，
+  // 避免「计划写着只改分类、执行却动了正文」。
+  const classifyOnly = !content && hasModule;
+  if (!content && !classifyOnly) return null;
   return {
     type: 'edit_note',
     noteId,
@@ -734,7 +853,10 @@ function normalizeEditNoteAction(action) {
     // find 必须和原文逐字一致，这里不做公式规范化
     find: String(action?.find ?? '').slice(0, 2000),
     content,
-    wholeNote: action?.wholeNote === true || operation === 'replace_whole',
+    wholeNote: !classifyOnly && (action?.wholeNote === true || operation === 'replace_whole'),
+    classifyOnly,
+    moduleNo: classifyOnly && moduleNo > 0 ? moduleNo : null,
+    module: classifyOnly ? module : '',
   };
 }
 
@@ -753,10 +875,18 @@ function normalizeTextbookQuestionsAction(action) {
     .map((id) => String(id || '').trim())
     .filter(Boolean)
     .slice(0, 20);
+  // 点名某一道题时统一成 2-19，主进程据此定位该题所在页，而不是猜整章页码
+  let questionNo = '';
+  try {
+    questionNo = require('./materialContext.js').questionRefs(String(action?.questionNo || ''))[0] || '';
+  } catch {
+    questionNo = '';
+  }
   return {
     type: 'import_textbook_questions',
     subjectId: subjectIdOrEmpty(action?.subjectId),
     title: String(action?.title || '').trim().slice(0, 80),
+    questionNo,
     pages,
     paperId: PAPER_ID_PATTERN.test(paperId) ? paperId : '',
     materialIds,

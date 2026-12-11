@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 2,
+  "kind": "practice",
+  "id": "english-learning",
+  "name": "英语学习插件",
+  "version": "0.2.0",
+  "description": "英语学习插件：把考点词组整理成默写卡片，按 FSRS 安排复习；支持真题卷结构化阅读、长难句解析与英译中练习，例句只作附加学习内容，不参与默写。",
+  "author": "StudyStudio 内置",
+  "disciplines": ["英语"],
+  "match": {
+    "categoryKeys": [],
+    "keywords": ["英语", "英文", "词组", "句型", "默写"]
+  },
+  "inputs": ["questionText"],
+  "outputs": [],
+  "engines": [],
+  "capabilities": ["input:read", "cards:read", "cards:write", "review:schedule", "ai:generate"],
+  "dataSchemaVersion": 4
+}

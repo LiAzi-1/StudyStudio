@@ -1540,5 +1540,138 @@
     "iconKey": "medal",
     "name": "三十卷工坊",
     "desc": "累计完成 30 份"
+  },
+  {
+    "id": "engDeck1",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishDeckCount",
+    "target": 1,
+    "suffix": " 个",
+    "tier": "bronze",
+    "iconKey": "book",
+    "name": "词库开张",
+    "desc": "建好第 1 个英语词库"
+  },
+  {
+    "id": "engWords100",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishTotalCards",
+    "target": 100,
+    "suffix": " 词",
+    "tier": "bronze",
+    "iconKey": "book",
+    "name": "百词入囊",
+    "desc": "英语词库累计 100 词"
+  },
+  {
+    "id": "engWords500",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishTotalCards",
+    "target": 500,
+    "suffix": " 词",
+    "tier": "silver",
+    "iconKey": "book",
+    "name": "五百词库",
+    "desc": "英语词库累计 500 词"
+  },
+  {
+    "id": "engWords1000",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishTotalCards",
+    "target": 1000,
+    "suffix": " 词",
+    "tier": "gold",
+    "iconKey": "crown",
+    "name": "千词行者",
+    "desc": "英语词库累计 1000 词"
+  },
+  {
+    "id": "engLearned50",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishLearned",
+    "target": 50,
+    "suffix": " 词",
+    "tier": "bronze",
+    "iconKey": "check",
+    "name": "初识五十",
+    "desc": "累计掌握 50 个英语单词"
+  },
+  {
+    "id": "engLearned200",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishLearned",
+    "target": 200,
+    "suffix": " 词",
+    "tier": "silver",
+    "iconKey": "check",
+    "name": "掌握两百",
+    "desc": "累计掌握 200 个英语单词"
+  },
+  {
+    "id": "engLearned500",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishLearned",
+    "target": 500,
+    "suffix": " 词",
+    "tier": "gold",
+    "iconKey": "medal",
+    "name": "五百精通",
+    "desc": "累计掌握 500 个英语单词"
+  },
+  {
+    "id": "engLearned1000",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishLearned",
+    "target": 1000,
+    "suffix": " 词",
+    "tier": "master",
+    "iconKey": "crown",
+    "name": "千词精通",
+    "desc": "累计掌握 1000 个英语单词"
+  },
+  {
+    "id": "engAccuracy80",
+    "type": "combo",
+    "group": "english",
+    "requirements": [
+      { "metric": "englishLearned", "target": 100, "suffix": " 词" },
+      { "metric": "englishAccuracy", "target": 80, "suffix": "%" }
+    ],
+    "tier": "silver",
+    "iconKey": "target",
+    "name": "词感精准",
+    "desc": "掌握 100 词且英语复习正确率达到 80%"
+  },
+  {
+    "id": "engStar10",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishStarred",
+    "target": 10,
+    "suffix": " 词",
+    "tier": "bronze",
+    "iconKey": "star",
+    "name": "重点标注",
+    "desc": "星标 10 个英语单词"
+  },
+  {
+    "id": "engStar50",
+    "type": "threshold",
+    "group": "english",
+    "metric": "englishStarred",
+    "target": 50,
+    "suffix": " 词",
+    "tier": "silver",
+    "iconKey": "star",
+    "name": "星标收藏家",
+    "desc": "星标 50 个英语单词"
   }
 ]

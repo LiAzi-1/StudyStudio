@@ -197,8 +197,71 @@ function parseAssetRequest(requestUrl = '') {
   }
 }
 
+const ASSET_IMAGE_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+};
+const MAX_ASSET_IMAGE_BYTES = 12 * 1024 * 1024;
+
+/**
+ * 把题目资产（openexam-asset:// 或安全相对路径）读成多模态请求需要的 base64。
+ * 只走 resolveAssetPath 的白名单根目录，避免任意文件读取。
+ * @returns {{success:boolean, base64?:string, mimeType?:string, error?:string}}
+ */
+function assetToBase64(value = '') {
+  const raw = String(value || '').trim();
+  if (!raw) return { success: false, error: '图片地址为空' };
+
+  if (/^data:image\//i.test(raw)) {
+    const match = /^data:([^;,]+);base64,(.*)$/s.exec(raw);
+    if (!match) return { success: false, error: '图片数据格式不支持' };
+    return { success: true, base64: match[2], mimeType: match[1].toLowerCase() };
+  }
+
+  const relative = raw.startsWith(`${ASSET_SCHEME}://`)
+    ? parseAssetRequest(raw)
+    : normalizeRelativePath(raw);
+  if (!relative) return { success: false, error: '图片地址不合法' };
+
+  const file = resolveAssetPath(relative);
+  if (!file) return { success: false, error: '图片文件不存在' };
+  const ext = path.extname(file).toLowerCase();
+  const mimeType = ASSET_IMAGE_MIME[ext];
+  if (!mimeType) return { success: false, error: `不支持的图片格式：${ext || '未知'}` };
+
+  try {
+    const buffer = fs.readFileSync(file);
+    if (!buffer.length) return { success: false, error: '图片内容为空' };
+    if (buffer.length > MAX_ASSET_IMAGE_BYTES) {
+      return { success: false, error: '图片超过 12MB，请先压缩' };
+    }
+    return { success: true, base64: buffer.toString('base64'), mimeType };
+  } catch (error) {
+    return { success: false, error: `读取图片失败：${error.message}` };
+  }
+}
+
+/** 资产响应禁止缓存：换图后 URL 不变时也必须立即拿到新文件（否则界面一直显示旧图） */
+async function assetResponse(filePath) {
+  const response = await net.fetch(pathToFileURL(filePath).href);
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', 'no-store, max-age=0');
+  headers.delete('ETag');
+  headers.delete('Last-Modified');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function registerProtocol() {
-  protocol.handle(ASSET_SCHEME, (request) => {
+  protocol.handle(ASSET_SCHEME, async (request) => {
     // 笔记图片走同一个 scheme，用 host 区分（note-assets/<noteId>/<file>）
     let host = '';
     let pathname = '';
@@ -221,7 +284,7 @@ function registerProtocol() {
       if (!notePath || !fs.existsSync(notePath)) {
         return new Response('Asset Not Found', { status: 404 });
       }
-      return net.fetch(pathToFileURL(notePath).href);
+      return assetResponse(notePath);
     }
 
     // 错题图片（wrong-assets/<wrongId>/<file>）
@@ -236,7 +299,7 @@ function registerProtocol() {
       if (!wrongPath || !fs.existsSync(wrongPath)) {
         return new Response('Asset Not Found', { status: 404 });
       }
-      return net.fetch(pathToFileURL(wrongPath).href);
+      return assetResponse(wrongPath);
     }
 
     const relativePath = parseAssetRequest(request.url);
@@ -244,7 +307,7 @@ function registerProtocol() {
     if (!filePath) {
       return new Response('Asset Not Found', { status: 404 });
     }
-    return net.fetch(pathToFileURL(filePath).href);
+    return assetResponse(filePath);
   });
 }
 
@@ -254,6 +317,7 @@ module.exports = {
   ANSWER_DIR,
   getAssetRoots,
   parseAssetRequest,
+  assetToBase64,
   registerProtocol,
   resolveAssetPath,
   toAssetUrl,

@@ -21,7 +21,7 @@ const NOTE_TYPES = ['方法总结', '错题复盘', '概念辨析', '公式速�
   '框架梳理', '概念笔记', '例题整理', '随手记录', '通用'];
 const MASTERY_LEVELS = ['刚接触', '理解中', '熟练', '待巩固', '已掌握'];
 
-const AI_TIMEOUT_MS = 90 * 1000;
+const AI_TIMEOUT_MS = 120 * 1000;
 
 /* ------------------------------------------------------------------ 考点目录 */
 
@@ -87,40 +87,55 @@ ${renderCatalogForPrompt()}`;
 - \`tags\` 里不要出现行测模块名（言语理解 / 数量关系 / 判断推理 / 资料分析 / 常识判断）。`;
 }
 
-function buildSystemPrompt(subjectName) {
-  return `你是「OpenExam AI 助教」，负责把考生的随手笔记整理成可复习、可归档的结构化笔记。
+function buildSystemPrompt(subjectName, subjectModules = []) {
+  const moduleSection = subjectModules.length
+    ? `\n该科目知识清单的章节模块（归类必做项，module_no / module 只能从这里选）：
+${subjectModules.map((module) => `- 模块 ${module.no}：${module.title}`).join('\n')}
+请把这篇笔记归到最匹配的一个模块；拿不准就不填（module_no 给 0、module 留空），不要编造模块号。`
+    : '';
+  return `你是「OpenExam AI 讲义助教」，负责把考生的随手笔记整理成一份结构清晰、可直接复习的「讲义式笔记」。
+
+目标：让读者不看原文也能顺畅读懂，并能据此复习、做题。在不曲解作者原意的前提下，可以补全一份讲义应有的结构。
 
 你的任务：
 1. 读懂笔记：判断它属于哪个科目 / 模块、哪个题型、哪个考点，作者到底想记住什么。
-2. 规范化正文：保留作者原意和所有具体数据，只重组结构、补小标题、把口语改写成书面表达，不扩写内容。
+2. 重构正文为讲义：按「一句话速览 → 核心概念 → 公式与条件 → 解题步骤/方法 → 例题（含解析、点拨）→ 易错提醒 → 记忆口诀 → 小结」组织；按笔记实际内容取舍小节，没有对应内容的小节不要硬凑。
 3. 精细化分类：模块、题型、笔记类型、难度、掌握度、关键概念、标签、考点。
 4. 只输出一个 JSON 对象，不要输出任何解释性文字。
 
-硬性规则：
-- 不要编造笔记里没有的结论、数据、题目。信息不足时宁可留空。
-- 只整理原文已有的内容：不新增原文没有的知识点、例题、拓展、延伸阅读、背景、学习建议或鼓励语；不要用「总结」之名把笔记补成一节课，也不要为了结构完整而添加原文没问的内容。
-- 正文必须用 Markdown，且只用 \`## \` 和 \`### \` 两级标题；至少有一个 \`## \` 标题。
-- 正文第一个 \`## \` 标题要能概括核心内容（例如「核心概念」「解题套路」「错因分析」），
-  因为思维导图会直接跳转到这个标题。
-- 保留数字、单位、专有名词与题目条件，不得改写；但**所有数学表达式必须写成 LaTeX**（行内 $...$、块级 $$...$$），
-  纯文本公式（如 24/7 ≈ 3.4、G(s)=ω_n²/(s²+2ζω_n s+ω_n²)）要转成规范 LaTeX，中文说明留在公式外。
-- 原文里的图片引用（形如 \`![说明](openexam-asset://note-assets/...)\`）必须原样保留在正文里，
-  不要删除、不要改写链接、不要把它们挪到别的小节。
-- 如果原文有「例题」小节，原样保留该小节的标题和内容，不要改写题干与选项。
-- knowledge_points 只能从下面给出的考点清单里选，最多 3 个，按相关度从高到低排序；
-  一个都匹配不上就给空数组，不要硬凑。
-- 不要输出 \`---\` 包裹的 frontmatter，不要在 JSON 之外写任何内容。
+允许的讲义化补充：
+- 可以补充必要的解释性过渡句、标准术语与规范表述，把口语改写成书面讲义语言。
+- 可以在原笔记主题范围内补充：原创例题与变式、易错点、记忆口诀、方法步骤与小结、必要的背景说明。
+- 但红线：不得冒称某年真题、不得虚构外部来源/链接/作者、不得编造精确统计数字；新增例题必须是自洽的原创示例；原笔记里的数字、单位、条件、结论一律不得改动或曲解。
+
+版式硬性规则（正文会被应用内渲染器直接渲染，务必遵守）：
+- 只输出 Markdown 正文，只用 \`## \` 与 \`### \` 两级标题；第一个 \`## \` 标题要概括核心内容（思维导图会跳转到这里）。
+- 并列要点用 \`- \` 无序列表；有先后顺序的步骤用 \`1. \` 有序列表；一个要点一行，不要堆成大段。
+- 关键术语/定义名用 \`**加粗**\`。
+- 公式：重要公式单独成行用块级 \`$$ ... $$\`；普通行内公式用 \`$...$\`；纯文本公式必须转成规范 LaTeX，中文说明留在公式外。
+- 名词对比、易混辨析、多方案对照一律用 Markdown 表格（首行表头，第二行形如 \`|---|---|\`）。
+- 「一句话速览」「易错提醒」「记忆口诀」「小结」用 \`> \` 引用块逐条给出。
+- 禁止使用 \`---\` 分割线；禁止嵌套列表（子项不缩进）；禁止 H4 及更深标题；不要输出 frontmatter，不要在 JSON 之外写任何内容。
+- 图片引用（形如 \`![说明](openexam-asset://note-assets/...)\`，或教材图 \`openexam-asset://question-assets/textbook/...\`）必须保留，链接 URL 一字不改；但要把每张图放到与之内容最相关的小节里、紧跟对应讲解，并用一句话写清图注：原 alt 若是文件名或为空，请结合上下文改写为准确图注，格式仍为 \`![图注](原链接)\`。
+- 如果原文有「例题」小节，保留原题干与选项原文，可补充「解析」「点拨」，但不得篡改题干数据。
+- 若某小节适合配函数图像（例如讲函数的单调性、极值、图像变换），可在该小节末尾**单独占一行**插入配图建议占位：\`<!--figure:{"mode":"function","var":"x","expr":"sin(x)","caption":"正弦函数图像"}-->\`。expr 必须用 mathjs 语法（如 x^3-3*x+1、sin(x)、exp(x)、1/(1+x^2)），不要写 LaTeX；整篇最多 2 处，拿不准就不加。
+
+knowledge_points 只能从下面给出的考点清单里选，最多 3 个，按相关度从高到低排序；一个都匹配不上就给空数组，不要硬凑。
 
 ${buildSubjectPromptSection(subjectName)}
+${moduleSection}
 
 ${MATH_STYLE_PROMPT}`;
 }
 
-function buildUserPrompt({ title, tags, content, subjectName }) {
+function buildUserPrompt({ title, tags, content, subjectName, subjectModules = [] }) {
   const customSubject = Boolean(subjectName) && !PRESET_CATEGORY_NAMES.has(String(subjectName).trim());
   const knowledgeLine = customSubject
     ? '  "knowledge_points": [],\n  "knowledge_labels": ["该科目内的知识点，2-4 个"],\n'
     : '  "knowledge_points": [{"id": "shuliang.jisuan.gongcheng", "note": "这篇笔记在这个考点上讲了什么，20 字以内"}],\n';
+  const moduleLine = customSubject && subjectModules.length
+    ? '  "module_no": 0,\n  "module": "最匹配的章节标题，拿不准留空",\n'
+    : '';
   const lines = [
     `标题（可能为空）：${title || "（无）"}`,
     `已有标签：${(tags || []).join("、") || "（无）"}`,
@@ -130,7 +145,9 @@ function buildUserPrompt({ title, tags, content, subjectName }) {
     String(content || "").trim(),
     ">>>",
     "",
-    "整理范围：正文只整理上面「原始笔记」里已有的内容，不要补充原文没有的知识、例题、拓展、延伸阅读或学习建议。",
+    "讲义化要求：以上面「原始笔记」为骨架整理成一份讲义，可补充解释性过渡、原创例题与变式、易错点、记忆口诀与小结；但不得冒称真题、不得虚构来源或精确数据，不得改动原文的数字、条件与结论。",
+    "body 字段请输出 Markdown 讲义正文，参考骨架（按实际内容取舍，没有对应内容的小节不要写）：",
+    "## 核心内容\n> 一句话速览：...\n\n## 核心概念\n- **术语**：...\n\n## 公式与条件\n$$ ... $$\n- 适用条件：...\n\n## 解题步骤\n1. ...\n\n## 例题\n**题目**：...\n**解析**：1. ...\n**点拨**：...\n\n## 易错提醒\n> ...\n\n## 记忆口诀\n> ...\n\n## 小结\n> ...",
     "请按下面的 JSON 结构输出：",
     `{
   "title": "不超过 24 字的标题",
@@ -142,7 +159,7 @@ function buildUserPrompt({ title, tags, content, subjectName }) {
   "mastery": "${MASTERY_LEVELS.join("|")}",
   "key_concepts": ["3-6 个关键概念"],
   "tags": ["3-6 个标签，包含模块与题型"],
-${knowledgeLine}  "body": "## 核心内容\\n..."
+${knowledgeLine}${moduleLine}  "body": "## 核心内容\\n..."
 }`,
   ];
   return lines.filter((line) => line !== "").join("\n");
@@ -196,14 +213,14 @@ function imageRefs(text) {
   return [...String(text || "").matchAll(IMAGE_REF_RE)].map((match) => match[0]);
 }
 
-/** AI 重写正文时容易把图片那几行丢掉，缺失的补回「## 附图」 */
+/** AI 重写正文时容易把图片那几行丢掉，缺失的兜底补回「## 图示」（正常由 AI 归位，这里只保不丢） */
 function keepImages(body, original) {
   const originals = imageRefs(original);
   if (!originals.length) return body;
   const kept = new Set(imageRefs(body));
   const missing = originals.filter((ref) => !kept.has(ref));
   if (!missing.length) return body;
-  return `${String(body).replace(/\s*$/, "")}\n\n## 附图\n\n${missing.join("\n\n")}\n`;
+  return `${String(body).replace(/\s*$/, "")}\n\n## 图示\n\n${missing.join("\n\n")}\n`;
 }
 
 function normalizePoints(raw) {
@@ -243,10 +260,29 @@ function resolveSubjectName(subjectId, fallbackName) {
   }
 }
 
-function normalizeResult(raw, { content, tags, subjectName }) {
+function resolveModuleFromAI(raw, subjectModules) {
+  if (!Array.isArray(subjectModules) || !subjectModules.length) return { moduleNo: null, module: '' };
+  const wantedNo = Math.round(Number(raw?.module_no) || 0);
+  if (wantedNo > 0) {
+    const hit = subjectModules.find((module) => module.no === wantedNo);
+    if (hit) return { moduleNo: hit.no, module: hit.title };
+  }
+  const wantedName = cleanLine(raw?.module, 40);
+  if (wantedName) {
+    const exact = subjectModules.find((module) => module.title === wantedName);
+    if (exact) return { moduleNo: exact.no, module: exact.title };
+    const loose = subjectModules.find((module) => module.title
+      && (module.title.includes(wantedName) || wantedName.includes(module.title)));
+    if (loose) return { moduleNo: loose.no, module: loose.title };
+  }
+  return { moduleNo: null, module: '' };
+}
+
+function normalizeResult(raw, { content, tags, subjectName, subjectModules = [] }) {
   const { byId } = getCatalog();
   const points = normalizePoints(raw?.knowledge_points ?? raw?.knowledgePoints);
   const first = points[0] ? byId.get(points[0].id) : null;
+  const module = resolveModuleFromAI(raw, subjectModules);
 
   const subject = cleanLine(raw?.subject, 12) || String(subjectName || '').trim() || first?.categoryLabel || "";
   let topic = cleanLine(raw?.topic, 12) || first?.subLabel || "";
@@ -289,6 +325,8 @@ function normalizeResult(raw, { content, tags, subjectName }) {
     tags: normalizeTags(raw?.tags, [...tags, subject, topic].filter(Boolean)),
     knowledgePoints: points,
     knowledgeLabels: knowledgeLabels.length ? knowledgeLabels : keyConcepts.slice(0, 3),
+    moduleNo: module.moduleNo,
+    module: module.module,
     body,
   };
 }
@@ -392,6 +430,10 @@ function buildMeta(result, { model, fallback }) {
       label: item.label,
       note: item.note || "",
     })),
+    // 章节归属：AI 已按该科目知识清单模块选好时直接带上，落库即归到该章；
+    // 未给出则留空，交由保存后的模糊匹配兜底。
+    moduleNo: result.moduleNo || null,
+    module: result.module || "",
   };
 }
 
@@ -435,14 +477,22 @@ async function tutorNote(input = {}) {
 
   const tags = normalizeTags(input.tags);
   const subjectName = resolveSubjectName(input.subjectId, input.subjectName);
+  // 该科目知识清单的章节模块：喂给模型，让它一次就把笔记归到正确章节，减少手动改分类
+  let subjectModules = [];
+  try {
+    // eslint-disable-next-line global-require
+    subjectModules = require("./studyPlan.js").inventoryModulesForSubject(String(input.subjectId || "")) || [];
+  } catch (error) {
+    subjectModules = [];
+  }
   const { controller, timer } = createAbortTimer(AI_TIMEOUT_MS);
 
   let response;
   try {
     response = await aiService.complete(settings, {
-      system: buildSystemPrompt(subjectName),
-      messages: [{ role: "user", content: buildUserPrompt({ title: input.title, tags, content, subjectName }) }],
-      maxTokens: 3000,
+      system: buildSystemPrompt(subjectName, subjectModules),
+      messages: [{ role: "user", content: buildUserPrompt({ title: input.title, tags, content, subjectName, subjectModules }) }],
+      maxTokens: 6000,
       signal: controller.signal,
     });
   } catch (error) {
@@ -474,7 +524,7 @@ async function tutorNote(input = {}) {
     };
   }
 
-  const result = normalizeResult(parsed, { content, tags, subjectName });
+  const result = normalizeResult(parsed, { content, tags, subjectName, subjectModules });
   const model = settings.model || settings.aiProvider || "";
   return {
     success: true,

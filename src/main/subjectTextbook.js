@@ -365,12 +365,112 @@ function filterChunksByPages(chunks, pages) {
   });
 }
 
+/* ------------------------------------------------------- 按题号定位（2-19） */
+
+/** 题号归一化：2‑19 / 2.19 / 第2章第19题 → 2-19 */
+function normalizeQuestionNo(value) {
+  try {
+    return require('./materialContext.js').questionRefs(String(value || ''))[0] || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 按「题干开头的题号行」定位页码。
+ * 「图2-19」「式(2-19)」这类引用不算，否则会定位到正文插图所在页而不是习题页。
+ */
+function findQuestionPage(markdown, questionNo) {
+  const no = normalizeQuestionNo(questionNo);
+  if (!no) return null;
+  const [chapter, number] = no.split('-');
+  const lineRe = new RegExp(`^[\\s>*_#·-]*${chapter}\\s*[-‑–—‐－.．]\\s*${number}(?!\\d)`, 'm');
+  const inlineRe = new RegExp(`^[\\s>*_#·-]*(?:习题|例题|作业|题)\\s*[：:，,]?\\s*${chapter}\\s*[-‑–—‐－.．]\\s*${number}(?!\\d)`, 'm');
+  const parts = String(markdown || '').split(/<!--\s*第\s*(\d+)\s*页[^>]*-->/);
+  let page = 0;
+  let inlinePage = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (index % 2 === 1) {
+      page = Number(parts[index]) || page;
+      continue;
+    }
+    const body = parts[index] || '';
+    if (lineRe.test(body)) return page;
+    if (!inlinePage && inlineRe.test(body)) inlinePage = page;
+  }
+  return inlinePage || null;
+}
+
+/** 取某一页正文（全文里同一页可能有重复标记，合并即可） */
+function readPageText(markdown, targetPage) {
+  const parts = String(markdown || '').split(/<!--\s*第\s*(\d+)\s*页[^>]*-->/);
+  let page = 0;
+  let text = '';
+  for (let index = 0; index < parts.length; index += 1) {
+    if (index % 2 === 1) {
+      page = Number(parts[index]) || page;
+      continue;
+    }
+    if (page === Number(targetPage)) text += parts[index] || '';
+  }
+  return text.trim();
+}
+
+/** 从目标题号行切到下一道题号行：只把这题交给模型，避免同页其它题被一起导入 */
+function sliceQuestionText(pageText, questionNo) {
+  const no = normalizeQuestionNo(questionNo);
+  const source = String(pageText || '');
+  if (!no) return source;
+  const [chapter, number] = no.split('-');
+  const headRe = new RegExp(`^[\\s>*_#·-]*${chapter}\\s*[-‑–—‐－.．]\\s*${number}(?!\\d)`, 'm');
+  const head = headRe.exec(source);
+  if (!head) return '';
+  const lines = source.slice(head.index).split('\n');
+  // head 可能从换行符开始（^ 在 m 模式下命中行首）：去掉前置空行，保证 lines[0] 是题号行
+  while (lines.length && !lines[0].trim()) lines.shift();
+  const nextRe = /^\s*[#>*_·-]*(\d{1,2})\s*[-‑–—‐－.．]\s*(\d{1,3})(?!\d)/;
+  let end = lines.length;
+  for (let index = 1; index < lines.length; index += 1) {
+    if (nextRe.test(lines[index])) {
+      end = index;
+      break;
+    }
+  }
+  return lines.slice(0, end).join('\n').trim();
+}
+
+/** OCR 转写截断：括号未闭合，或以逗号/分号/冒号/开括号收尾 */
+function looksTruncated(text) {
+  const source = String(text || '').trim();
+  if (!source) return false;
+  const open = (source.match(/[（(]/g) || []).length;
+  const close = (source.match(/[）)]/g) || []).length;
+  return open > close || /[，,、；;：:（(]\s*$/.test(source);
+}
+
+/** 题号对应的教材裁图：图注通常是「图2-29题2-19图」 */
+function findQuestionFigure(subjectId, page, questionNo) {
+  const no = normalizeQuestionNo(questionNo);
+  if (!no || !page) return null;
+  try {
+    const figures = require('./textbookFigures.js').loadIndex(subjectId).figures || [];
+    const onPage = figures.filter((figure) => Number(figure.page) === Number(page));
+    const captionMatch = onPage.find((figure) => {
+      const caption = String(figure.caption || '');
+      return caption.includes(`题${no}图`) || caption.includes(`题 ${no} 图`);
+    });
+    return captionMatch || (onPage.length === 1 ? onPage[0] : null);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 从教材/补充资料提取例题与习题进题库。
  * 有主教材时按主教材走；没有主教材时读全部已就绪的补充资料（可传 materialIds 限定）。
  * 只处理带题目标记的段落，多段并发（默认 2 路）调用现有文本识题管线，最后合并入一份试卷。
  */
-async function generateTextbookQuestions({ subjectId, settings, signal, onProgress, concurrency = 2, timeoutMs = 180000, budgetMs = 10 * 60 * 1000, pages = null, title = '', paperId: appendPaperId = null, dryRun = false, materialIds = [] } = {}) {
+async function generateTextbookQuestions({ subjectId, settings, signal, onProgress, concurrency = 2, timeoutMs = 180000, budgetMs = 10 * 60 * 1000, pages = null, title = '', paperId: appendPaperId = null, dryRun = false, materialIds = [], questionNo = '' } = {}) {
   const subject = subjectManager.getSubject(subjectId);
   if (!subject) throw new Error('科目不存在');
 
@@ -405,6 +505,32 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
     if (!sources.length) throw new Error('补充资料的转写内容为空，无法提取题目');
   }
 
+  // 用户点名题号（如 2-19）时：定位到该题所在页，只把这题的原文交给模型。
+  // 不能依赖模型猜页码，也不能把整章几十道题一起扫一遍。
+  const targetNo = normalizeQuestionNo(questionNo);
+  let targetPage = 0;
+  let targetChunk = '';
+  if (targetNo && hasPrimary) {
+    const primaryText = repairGhostText(sources[0].markdown).text;
+    targetPage = findQuestionPage(primaryText, targetNo);
+    if (targetPage) {
+      pages = { from: targetPage, to: targetPage };
+      targetChunk = sliceQuestionText(readPageText(primaryText, targetPage), targetNo);
+    } else if (!pages) {
+      return {
+        success: false,
+        questions: 0,
+        paperId: null,
+        source: 'textbook',
+        note: `在教材里没有定位到题号「${targetNo}」的题干：可能该题所在页未转出文字，或题号写法与原文不同。可以改用页码范围重试。`,
+        error: `没有定位到题号「${targetNo}」`,
+      };
+    }
+  }
+  const questionScope = targetPage && targetChunk
+    ? `教材第 ${targetPage} 页的题号 ${targetNo}（只输出这一道题；题干里引用的图号按原文保留）`
+    : '';
+
   // 教材若带「幽灵文字层」，先整体剔除救回原文再拆段；剔除后仍损坏才报错，
   // 避免把乱码喂给模型后静默产出 0 题。补充资料逐份剔除，个别损坏不影响其余资料。
   const hasRange = Boolean(Number(pages?.from) || Number(pages?.to));
@@ -431,6 +557,15 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
       }
       corruptSources.push(source.name);
       continue;
+    }
+    // 点名题号：只把这一题的原文作为一个块，跳过章节切分与题目标记过滤
+    if (source.fromTextbook && targetPage) {
+      const text = targetChunk || readPageText(repair.text, targetPage);
+      if (text) {
+        candidateCount += 1;
+        allChunks.push({ text: `<!-- 第 ${targetPage} 页 -->\n\n${text}`, source });
+        continue;
+      }
     }
     const sourceChunks = splitTextbookChunks(repair.text);
     if (!sourceChunks.length) {
@@ -498,7 +633,7 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
 
       try {
         const raw = await withTimeout(
-          aiService.structureQuestionsFromText(visionSettings, chunk.text, { signal }),
+          aiService.structureQuestionsFromText(visionSettings, chunk.text, { signal, scope: questionScope }),
           timeoutMs,
           '题目提取',
         );
@@ -545,6 +680,29 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
   if (signal?.aborted) return { cancelled: true, questions: 0, paperId: null };
 
   const collected = results.flat().filter(Boolean);
+  // 点名题号时：把该题对应的教材裁图挂到题上，并在题干转写被 OCR 截断时写清缺了哪部分、可回看原页图
+  let truncationNote = '';
+  if (targetPage && targetNo && collected.length) {
+    const figure = findQuestionFigure(subjectId, targetPage, targetNo);
+    const truncated = looksTruncated(targetChunk) || collected.some((question) => looksTruncated(question?.content));
+    if (figure?.no) {
+      for (const question of collected) {
+        question.__figureNos = [figure.no];
+      }
+    }
+    if (truncated) {
+      const cutText = String(targetChunk || '').replace(/\s+/g, ' ').trim().slice(-36);
+      truncationNote = `题干在第 ${targetPage} 页的 OCR 转写中不完整（约在「…${cutText}」处截断）${figure?.no ? `；已随题附上图 ${figure.no} 的教材裁图` : ''}，缺失的数据可对照教材原页核对。`;
+      const noteHtml = `<p>${truncationNote.replace(/[&<>"]/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
+      }[ch]))}</p>`;
+      for (const question of collected) {
+        const existing = String(question.material_html || question.materialHtml || '');
+        question.material_html = [existing, noteHtml].filter(Boolean).join('\n');
+        question.materialHtml = question.material_html;
+      }
+    }
+  }
   if (!collected.length) {
     return {
       questions: 0,
@@ -557,6 +715,7 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
       scanned: done,
       total: chunks.length,
       partial: budgetHit,
+      truncationNote,
     };
   }
 
@@ -597,6 +756,7 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
       total: chunks.length,
       partial: budgetHit,
       skipped: candidateCount - chunks.length,
+      truncationNote,
     };
   }
   // 分批 / 重复解析会反复扫到同一批题目：按题干去重，只入库新题。
@@ -675,6 +835,7 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
       total: chunks.length,
       partial: budgetHit,
       duplicate: true,
+      truncationNote,
     };
   }
 
@@ -747,6 +908,7 @@ async function generateTextbookQuestions({ subjectId, settings, signal, onProgre
     total: chunks.length,
     partial: budgetHit,
     duplicateSkipped: collected.length - fresh.length,
+    truncationNote,
     ...sourceMeta(),
   };
 }
@@ -761,4 +923,6 @@ module.exports = {
   generateTextbookQuestions,
   splitTextbookChunks,
   hasExerciseMarker,
+  findQuestionPage,
+  sliceQuestionText,
 };

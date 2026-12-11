@@ -40,6 +40,17 @@ function assetUrl(subjectId, figureId) {
   return `openexam-asset://question-assets/textbook/${String(subjectId)}/${figureId}${IMAGE_EXT}`;
 }
 
+/** 读取裁好的插图 base64，供 AI 对话在命中题号时把图一起送进模型 */
+function readFigureImage(subjectId, figureId) {
+  try {
+    const file = path.join(assetDir(subjectId), `${String(figureId)}${IMAGE_EXT}`);
+    if (!fs.existsSync(file)) return null;
+    return fs.readFileSync(file).toString('base64');
+  } catch {
+    return null;
+  }
+}
+
 function indexFile(subjectId) {
   return path.join(subjectTextbookRoot(subjectId), INDEX_FILE);
 }
@@ -260,6 +271,75 @@ function resolveFigures(subjectId, refs, { page = 0, span = null, records } = {}
   return hits;
 }
 
+/* ---------------- 给模型的「可引用插图目录」 ---------------- */
+
+/**
+ * 挑选一批可以直接写进笔记 / 回答的教材插图。
+ *
+ * 优先级：题干点名的图号 > 查询命中的页码范围 > 章号 > 最近页。
+ * 只收「有图号」的裁图（p40 这种无编号的小图对模型没有引用价值）。
+ */
+function figureCatalog(subjectId, { query = '', chapterNo = 0, pageFrom = 0, pageTo = 0, limit = 20 } = {}) {
+  let records = [];
+  try {
+    records = figureRecords(subjectId);
+  } catch {
+    return [];
+  }
+  records = records.filter((figure) => /\d+\s*[-.．—–]\s*\d+/.test(String(figure.no || '')));
+  if (!records.length) return [];
+
+  const refs = new Set(extractFigureRefs(query).map(normalizeFigureNo).filter(Boolean));
+  let list = records;
+  if (refs.size) {
+    const hits = list.filter((figure) => refs.has(normalizeFigureNo(figure.no)));
+    if (hits.length) list = hits;
+  }
+  if (pageFrom && pageTo) {
+    const inRange = list.filter((figure) => Number(figure.page) >= pageFrom && Number(figure.page) <= pageTo);
+    if (inRange.length) list = inRange;
+  }
+  const chapter = Number(chapterNo) || 0;
+  if (chapter) {
+    const inChapter = list.filter((figure) => String(normalizeFigureNo(figure.no)).split('-')[0] === String(chapter));
+    if (inChapter.length) list = inChapter;
+  }
+  // 图注相关度：用户说「等值变换」时，先把等值电路 / 变压器 / 标幺相关的图排前面，
+  // 否则按章号取前 N 张永远是本章最开头的几张导线图。
+  const words = String(query || '')
+    .replace(/第\s*[一二三四五六七八九十\d]+\s*章/g, ' ')
+    .split(/[\s，,。；;、：:（）()「」【】]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length >= 2 && /[\u4e00-\u9fa5]/.test(item));
+  if (words.length) {
+    const scored = list.map((figure, index) => {
+      const caption = String(figure.caption || '');
+      const score = words.reduce((sum, word) => (caption.includes(word) ? sum + 1 : sum), 0);
+      return { figure, index, score };
+    });
+    scored.sort((a, b) => b.score - a.score || a.index - b.index);
+    list = scored.map((item) => item.figure);
+  }
+  return list.slice(0, Math.max(1, Number(limit) || 20)).map((figure) => ({
+    no: figure.no,
+    caption: figure.caption,
+    page: figure.page,
+    url: figure.url,
+  }));
+}
+
+/**
+ * 渲染成提示词清单：每行都带完整 Markdown，模型照抄即可，不需要自己拼 URL。
+ */
+function renderFigureCatalog(subjectId, options = {}) {
+  const list = figureCatalog(subjectId, options);
+  if (!list.length) return '';
+  return list.map((figure) => {
+    const caption = String(figure.caption || '').replace(/\s+/g, ' ').trim();
+    return `- 图 ${figure.no}（第 ${figure.page} 页）${caption ? `｜${caption}` : ''}\n  ![](${figure.url})`;
+  }).join('\n');
+}
+
 /** 候选图（不自动挂图时给用户选，或用于跳原页） */
 function listFigureCandidates(subjectId, refs, { page = 0, span = null } = {}) {
   const wanted = new Set((Array.isArray(refs) ? refs : [refs]).map(normalizeFigureNo).filter(Boolean));
@@ -295,7 +375,10 @@ function attachFiguresToQuestions(subjectId, questions) {
 
   const output = (questions || []).map((question) => {
     const content = String(question?.content || question?.contentHtml || question?.content_html || '');
-    const refs = extractFigureRefs(content);
+    // 按题号定位摘题时，主进程会带上该题对应的图号（如 2-29），
+    // 即使模型把「如图2-29所示」写丢，也不能把图漏掉
+    const forcedRefs = Array.isArray(question?.__figureNos) ? question.__figureNos : [];
+    const refs = [...new Set([...extractFigureRefs(content), ...forcedRefs])];
     const hint = refs.length > 0 || hasFigureHint(content);
     const sourcePage = Number(question?.__sourcePage || question?.sourcePage) || 0;
     const span = pageSpanOf(question);
@@ -429,10 +512,13 @@ module.exports = {
   normalizeFigureNo,
   extractFigureRefs,
   resolveFigures,
+  figureCatalog,
+  renderFigureCatalog,
   listFigureCandidates,
   resolvePageImage,
   attachFiguresToQuestions,
   ensurePageFallbackAsset,
   assetUrl,
+  readFigureImage,
   stats,
 };

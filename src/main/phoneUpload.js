@@ -44,6 +44,8 @@ function isPrivateAddress(address) {
   if (parts[0] === 10) return true;
   if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
   if (parts[0] === 192 && parts[1] === 168) return true;
+  // Tailscale / ZeroTier 等 100.64.0.0/10 私有组网段
+  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
   return false;
 }
 
@@ -192,23 +194,23 @@ function mobilePage(token, { title = '传图给 AI 助教', lead = '拍照或从
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f172a">
+<meta name="theme-color" content="#101713">
 <title>${pageTitle}</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; min-height: 100vh; background: #0f172a; color: #e5e7eb; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; display: flex; flex-direction: column; padding: 24px 20px calc(24px + env(safe-area-inset-bottom)); }
+  body { margin: 0; min-height: 100vh; background: #101713; color: #e8f0ea; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; display: flex; flex-direction: column; padding: 24px 20px calc(24px + env(safe-area-inset-bottom)); }
   h1 { font-size: 18px; margin: 4px 0 6px; }
-  p.lead { margin: 0 0 22px; font-size: 13px; line-height: 1.7; color: #9ca3af; }
+  p.lead { margin: 0 0 22px; font-size: 13px; line-height: 1.7; color: #93a49a; }
   .actions { display: grid; gap: 12px; }
-  button.act { width: 100%; border: none; border-radius: 14px; padding: 20px 16px; font-size: 17px; font-weight: 600; color: #fff; background: #2563eb; display: flex; align-items: center; justify-content: center; gap: 10px; }
-  button.act.secondary { background: #1f2937; border: 1px solid #374151; }
+  button.act { width: 100%; border: none; border-radius: 14px; padding: 20px 16px; font-size: 17px; font-weight: 600; color: #fff; background: #1f9d68; display: flex; align-items: center; justify-content: center; gap: 10px; }
+  button.act.secondary { background: #1a241e; border: 1px solid #2c3a32; }
   button.act:disabled { opacity: .5; }
-  .status { margin-top: 22px; font-size: 13px; line-height: 1.7; padding: 14px 16px; border-radius: 12px; background: #111827; border: 1px solid #1f2937; white-space: pre-wrap; }
-  .status.ok { border-color: #065f46; color: #6ee7b7; }
-  .status.err { border-color: #7f1d1d; color: #fca5a5; }
+  .status { margin-top: 22px; font-size: 13px; line-height: 1.7; padding: 14px 16px; border-radius: 12px; background: #18211c; border: 1px solid #2c3a32; white-space: pre-wrap; }
+  .status.ok { border-color: #2c6a4f; color: #7ddcb1; }
+  .status.err { border-color: #7a3b3f; color: #e0868a; }
   .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
-  .thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid #374151; }
-  .foot { margin-top: auto; padding-top: 24px; font-size: 11px; color: #6b7280; text-align: center; }
+  .thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid #2c3a32; }
+  .foot { margin-top: auto; padding-top: 24px; font-size: 11px; color: #7c8c82; text-align: center; }
 </style>
 </head>
 <body>

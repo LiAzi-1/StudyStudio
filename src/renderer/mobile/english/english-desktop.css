@@ -1,0 +1,57 @@
+/* 平板复用桌面英语 UI：把桌面主题变量映射到移动端 --m-* 令牌，
+   让复用的桌面 translation-review.css / writing-pane.css 在移动主题下正确取色。 */
+.eh-desktop {
+  --text: var(--m-text);
+  --text-secondary: var(--m-muted);
+  --muted: var(--m-muted);
+  --line: var(--m-line);
+  --line-soft: var(--m-line);
+  --surface: var(--m-card);
+  --surface-soft: var(--m-card-2);
+  --surface-elevated: var(--m-card-elevated);
+  --app-bg: var(--m-bg);
+  --bg: var(--m-bg);
+  --accent: var(--m-accent);
+  --accent-strong: var(--m-accent-deep);
+  --accent-soft: var(--m-accent-soft);
+  --accent-soft-bg: var(--m-accent-soft);
+  --accent-soft-bg-strong: var(--m-accent-soft);
+  --accent-border-soft: var(--m-accent-line);
+  --danger: var(--m-red);
+  --danger-soft: var(--m-danger-soft);
+  --warning: var(--m-warning);
+  --warning-soft: var(--m-warning-soft);
+  --info: var(--m-sky);
+  --info-soft: var(--m-sky-soft);
+  --cat-new: var(--m-red);
+  --cat-new-bg: var(--m-danger-soft);
+  --cat-rare: var(--m-violet);
+  --cat-rare-bg: var(--m-violet-soft);
+  --cat-writing: var(--m-green);
+  --cat-writing-bg: var(--m-success-soft);
+  --cat-phrase: var(--m-sky);
+  --cat-phrase-bg: var(--m-sky-soft);
+  --paper-new: var(--m-red);
+  --paper-rare: var(--m-violet);
+  --paper-writing: var(--m-green);
+  color: var(--m-text);
+  font-family: var(--m-sans);
+
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--m-bg);
+}
+
+.eh-desktop .eh-page {
+  height: 100%;
+  min-height: 0;
+}
+
+.eh-desktop .eh-page > .tr-page {
+  flex: 1 1 auto;
+  min-height: 0;
+}

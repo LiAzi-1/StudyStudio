@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#1e1e24" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="/mobile-manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/mobile-icon-192.png" />
+    <link rel="icon" href="/mobile-icon-192.png" />
+    <title>StudyStudio · 移动学习</title>
+    <script>
+      // 与桌面端 index.html 同一存储键：首帧前同步应用主题，避免启动闪烁
+      (function () {
+        try {
+          var theme = localStorage.getItem('openexam_theme');
+          document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="mobile-root"></div>
+    <script type="module" src="./mobile/main.jsx"></script>
+  </body>
+</html>

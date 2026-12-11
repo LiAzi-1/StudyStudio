@@ -61,6 +61,29 @@ function groupNotes({ notes, subjects, state }) {
   return tree;
 }
 
+/**
+ * 把英语词库并进知识地图：以「英语词库」为伪科目，词库名作为知识点分组，
+ * 词条作为叶子节点（无镜像文件，仅作展示）。
+ */
+function mergeEnglish(tree, english) {
+  if (!english || !Array.isArray(english.decks) || !english.decks.length) return;
+  const subject = '英语词库';
+  if (!tree.has(subject)) tree.set(subject, new Map());
+  const bucket = tree.get(subject);
+  for (const deck of english.decks) {
+    const label = String(deck.name || '未命名词库').trim() || '未命名词库';
+    const items = (deck.cards || [])
+      .slice(0, MAX_NOTES_PER_GROUP)
+      .map((card) => ({
+        note: { title: `${card.focus_en}${card.hint_zh ? ` · ${card.hint_zh}` : ''}` },
+        file: null,
+      }));
+    if (!items.length) continue;
+    bucket.set(label, items);
+  }
+  if (!bucket.size) tree.delete(subject);
+}
+
 function buildMarkdown(tree) {
   const now = new Date();
   const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -228,9 +251,10 @@ function buildCanvas(tree) {
   return { nodes, edges };
 }
 
-function build({ vaultDir, notes, subjects, state }) {
+function build({ vaultDir, notes, subjects, state, english }) {
   V.ensureVault(vaultDir);
   const tree = groupNotes({ notes, subjects, state });
+  mergeEnglish(tree, english);
   const dir = path.join(vaultDir, ...V.DIR.mindmap.split('/'));
   fs.mkdirSync(dir, { recursive: true });
 

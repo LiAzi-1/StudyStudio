@@ -1,8 +1,11 @@
-const { app, BrowserWindow, nativeTheme, ipcMain, nativeImage, protocol, shell, dialog } = require("electron");
+const { app, BrowserWindow, nativeTheme, ipcMain, nativeImage, protocol, shell, dialog, screen } = require("electron");
+// 必须先于其他 require：捕获应用内全部 ipcMain.handle 注册，供平板互通层 1:1 直通复用
+require("./src/main/interop/ipcRegistry.js").installCapture();
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
 const database = require("./src/main/database.js");
+const translationReview = require("./src/main/translationReview.js");
 const paperExport = require("./src/main/paperExport.js");
 const updater = require("./src/main/updater.js");
 const questionAssets = require("./src/main/questionAssets.js");
@@ -15,6 +18,28 @@ const obsidianSync = require("./src/main/obsidian/index.js");
 const runtimeEnv = require("./src/main/runtimeEnv.js");
 const subjectClassify = require("./src/main/subjectClassify.js");
 const analysisPlugins = require("./src/main/plugins/index.js");
+const dataTrash = require("./src/main/dataTrash.js");
+const { createStorageConfig } = require("./src/main/storage/config.js");
+const storageLayout = require("./src/main/storage/layout.js");
+const pathGuard = require("./src/main/storage/pathGuard.js");
+const translationMigrate = require("./src/main/storage/translationMigrate.js");
+const practiceService = require("./src/main/english/practice/practiceService.js");
+const templateService = require("./src/main/english/practice/templateService.js");
+const viewPositionStore = require("./src/main/english/viewPositionStore.js");
+const ratingService = require("./src/main/english/practice/ratingService.js");
+const noteService = require("./src/main/english/practice/noteService.js");
+const treeService = require("./src/main/english/practice/treeService.js");
+const sentenceService = require("./src/main/english/practice/sentenceService.js");
+const paperService = require("./src/main/english/paper/papers.js");
+const interop = require("./src/main/interop/index.js");
+
+const englishDataDir = require("./src/main/english/dataDir.js");
+const englishDoctor = require("./src/main/english/doctor.js");
+const aiActionRegistry = require("./src/main/plugins/aiActionRegistry.js");
+const englishAiActions = require("./src/main/english/aiActions.js");
+const { createRecords } = require("./src/main/storage/records.js");
+const { createMigrationService } = require("./src/main/storage/migration.js");
+const { createSyncService } = require("./src/main/storage/sync.js");
 const { validateCitations } = require("./src/main/materialContext.js");
 const parseProcesses = require("./src/main/parseProcesses.js");
 const { parseKnowledgeSummaryTaxonomy, MODULE_LABELS } = require("./src/shared/knowledgeTaxonomy");
@@ -22,6 +47,31 @@ const { formatAIResult } = require("./src/shared/textbookFormat.js");
 
 const APP_ICON_PATH = path.join(__dirname, "src", "renderer", "assets", "openexam-app-icon.png");
 const APP_ICON = nativeImage.createFromPath(APP_ICON_PATH);
+
+// 测试 / 便携模式：把用户数据目录指到临时副本，避免读写真实用户数据
+if (process.env.OPENEXAM_USER_DATA_DIR) {
+  app.setPath("userData", path.resolve(process.env.OPENEXAM_USER_DATA_DIR));
+} else {
+  // 统一存储布局：D:\StudyStudio 下 data（学习资料）与 plugins（插件）同级
+  try {
+    const prepared = storageLayout.prepareStorageLayout({ app });
+    if (prepared.userDataDir) {
+      fs.mkdirSync(prepared.userDataDir, { recursive: true });
+      app.setPath("userData", prepared.userDataDir);
+      app.setPath("sessionData", prepared.userDataDir);
+    }
+    if (prepared.migrated) console.log(`[Storage] 学习资料目录：${prepared.dataDir}`);
+    if (prepared.pluginMigrated) console.log(`[Storage] 插件目录已迁移到：${prepared.pluginDir}`);
+    for (const warning of prepared.warnings) console.warn(`[Storage] ${warning}`);
+  } catch (error) {
+    console.warn("[Storage] 存储布局准备失败，继续使用默认目录：", error?.message || error);
+  }
+}
+
+// 存储根配置：学习数据根由上面的布局决定，插件根默认 D:\StudyStudio\plugins
+const storage = createStorageConfig({ app, database });
+const migrationService = createMigrationService({ storage, database });
+const syncService = createSyncService({ database, storage });
 
 protocol.registerSchemesAsPrivileged([{
   scheme: questionAssets.ASSET_SCHEME,
@@ -48,7 +98,8 @@ const createWindow = () => {
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: false
     }
   });
 
@@ -69,10 +120,98 @@ const createWindow = () => {
     });
 
     // Do not fs.watch + app.exit() here: under `concurrently -k` that kills Vite and leaves a blank Electron window.
-    return;
+    return win;
   }
 
+
   win.loadFile(path.join(__dirname, "dist", "index.html"));
+  return win;
+};
+
+/**
+ * 学科分析独立窗口。
+ *
+ * 主窗口只负责 AI 答疑，分析工作台放到自己的窗口里：可以拖动、缩放、最小化、最大化，
+ * 用户能一边看主窗口的答疑，一边在分析窗口里对照电路图和计算步骤。
+ * seed（题干 / 图片 / sessionId）体积可能很大，走 URL 传会撑爆命令行长度，
+ * 所以留在主进程内存里，窗口通过一次性 token 拉取。
+ */
+const analysisWindows = new Map();
+let analysisWindowSeq = 0;
+let mainWindow = null;
+
+const loadRendererEntry = (win, hash) => {
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    win.loadURL(`${String(devServerUrl).replace(/#.*$/, '')}#${hash}`);
+    return;
+  }
+  win.loadFile(path.join(__dirname, "dist", "index.html"), { hash });
+};
+
+const createAnalysisWindow = ({ pluginId, seed } = {}) => {
+  // 同一道题（或同一个会话）只留一个分析窗口：再点一次就把已开的窗口抬到前面，
+  // 免得用户点两下开出一堆一模一样的窗口。
+  const identity = `${pluginId || ''}::${seed?.questionId || seed?.sessionId || ''}`;
+  if (identity !== '::') {
+    for (const [token, entry] of analysisWindows) {
+      if (entry.identity !== identity || entry.win.isDestroyed()) continue;
+      if (entry.win.isMinimized()) entry.win.restore();
+      entry.win.show();
+      entry.win.focus();
+      return token;
+    }
+  }
+
+  const token = `aw_${Date.now().toString(36)}_${++analysisWindowSeq}`;
+
+  // 默认贴着主窗口右下错开摆，用户不用先把它从主窗口底下拖出来；
+  // 放不下就退回屏幕居中。
+  let bounds = {};
+  try {
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+    if (parent) {
+      const work = screen.getDisplayMatching(parent).workArea;
+      const width = Math.min(1280, Math.max(960, work.width - 120));
+      const height = Math.min(880, Math.max(620, work.height - 100));
+      const x = Math.min(Math.max(parent.x + 72, work.x + 16), work.x + work.width - width - 16);
+      const y = Math.min(Math.max(parent.y + 56, work.y + 16), work.y + work.height - height - 16);
+      bounds = { width, height, x, y };
+    }
+  } catch { /* 取屏幕信息失败就用默认尺寸 */ }
+
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 880,
+    ...bounds,
+    minWidth: 960,
+    minHeight: 620,
+    backgroundColor: "#ffffff",
+    show: false,
+    icon: APP_ICON_PATH,
+    title: "AI 工作台",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      additionalArguments: [`--openexam-analysis-token=${token}`],
+    },
+  });
+
+  analysisWindows.set(token, {
+    win,
+    identity,
+    pluginId: String(pluginId || ''),
+    seed: seed || null,
+    createdAt: Date.now(),
+  });
+
+  win.once("ready-to-show", () => { win.show(); win.focus(); });
+  win.on("closed", () => analysisWindows.delete(token));
+  loadRendererEntry(win, "analysis");
+  return token;
 };
 
 app.whenReady().then(() => {
@@ -87,14 +226,100 @@ app.whenReady().then(() => {
 
   questionAssets.registerProtocol();
 
-  // 学科分析插件：扫描内置/用户插件目录；启用状态存 app_settings
-  analysisPlugins.attach({ app, database });
+  // 学科分析插件：插件统一在插件根加载；启用状态存 app_settings / plugin_registry
+  analysisPlugins.attach({ app, database, storage });
+
+  // 数据回收站：模板 / 旧库空表 / 插件删除记录统一走这里，保留 30 天或同类最近 5 条
+  dataTrash.init({
+    stateFile: path.join(analysisPlugins.pluginRoot(), ".studystudio", "data-trash.json"),
+  });
+  dataTrash.register("writing-template", {
+    restore: (item) => {
+      const db = translationReview.getPracticeDb();
+      db.prepare("UPDATE writing_templates SET is_deleted = 0, updated_at = ? WHERE id = ?").run(new Date().toISOString(), item.payload?.id);
+      return { success: true };
+    },
+    purge: (item) => {
+      const db = translationReview.getPracticeDb();
+      db.prepare("DELETE FROM writing_templates WHERE id = ?").run(item.payload?.id);
+      return { success: true };
+    },
+  });
+  dataTrash.register("legacy-tables", {
+    restore: (item) => {
+      const mainDb = database.getDatabase();
+      if (!mainDb) return { success: false, error: "数据库尚未初始化" };
+      return translationMigrate.recreateTables(mainDb, item.payload?.tables || []);
+    },
+  });
+  dataTrash.register("plugin-tombstone", {
+    restore: (item) => analysisPlugins.restoreDeletedRecord({
+      id: item.payload?.id,
+      record: item.payload?.record,
+    }),
+  });
+
+  // 英语学习插件：卡片数据落在插件私有库（迁移窗口内仍读主库旧表）
+  try {
+    translationReview.attach({ pluginDataStore: analysisPlugins.getDataStore() });
+    practiceService.attach({
+      getDb: () => translationReview.getPracticeDb(),
+      listPracticeCards: (options) => translationReview.listPracticeCards(options),
+      getPracticeCard: (cardId) => translationReview.getPracticeCard(cardId),
+      listQuizPool: (options) => translationReview.listQuizPool(options),
+      countOpenCardSessions: () => translationReview.countOpenCardSessions(),
+    });
+    viewPositionStore.attach({ getDb: () => translationReview.getPracticeDb() });
+    templateService.attach({ getDb: () => translationReview.getPracticeDb() });
+    ratingService.attach({ getDb: () => translationReview.getPracticeDb() });
+    noteService.attach({ getDb: () => translationReview.getPracticeDb() });
+    treeService.attach({
+      getDb: () => translationReview.getPracticeDb(),
+      aiStatus: () => translationReview.aiStatus(),
+      aiComplete: async ({ system, messages, maxTokens = 600 }) => {
+        const ai = require("./src/main/ai/index.js");
+        const settings = database.getAISettings();
+        const result = await ai.complete(settings, { system, messages, maxTokens, fast: true });
+        return result && result.success ? result.content : "";
+      },
+    });
+    sentenceService.attach({
+      getDb: () => translationReview.getPracticeDb(),
+      getPracticeCard: (cardId) => translationReview.getPracticeCard(cardId),
+      aiStatus: () => translationReview.aiStatus(),
+      aiComplete: async ({ system, messages, maxTokens = 800 }) => {
+        const ai = require("./src/main/ai/index.js");
+        const settings = database.getAISettings();
+        const result = await ai.complete(settings, { system, messages, maxTokens, fast: true });
+        return result && result.success ? result.content : "";
+      },
+    });
+    englishDataDir.attach({ pluginDataStore: analysisPlugins.getDataStore() });
+    englishDoctor.attach({
+      pluginDataStore: analysisPlugins.getDataStore(),
+      ensureSchema: (db) => translationReview.ensureSchema(db),
+      getReadSource: () => translationReview.getReadSource(),
+      reloadPlugins: () => analysisPlugins.listPlugins(),
+      bundledRoot: analysisPlugins.bundledSourceRoot(),
+    });
+    aiActionRegistry.register('english-learning', { enabled: () => true, actions: englishAiActions });
+  } catch (error) {
+    console.warn("[EnglishLearning] 初始化插件数据域失败:", error?.message || error);
+  }
 
   // 初始化数据库
   // 失败时不能让 whenReady 链静默 reject：那样窗口永远不会创建，进程却一直挂着，
   // 用户看到的就是「应用打不开」。
   try {
-    database.initDatabase();
+    database.initDatabase(undefined, {
+      onMigrationProgress: (payload) => {
+        try {
+          BrowserWindow.getAllWindows().forEach((win) => {
+            if (!win.isDestroyed()) win.webContents.send("migration:progress", payload);
+          });
+        } catch { /* 窗口尚未创建时忽略进度推送 */ }
+      },
+    });
   } catch (error) {
     console.error("[DB] 初始化失败:", error);
     dialog.showErrorBox(
@@ -105,6 +330,42 @@ app.whenReady().then(() => {
     );
     app.quit();
     return;
+  }
+
+  // 英语学习插件：启动即确保插件库结构就绪（空库先留存副本再建表）
+  try {
+    const englishReady = translationReview.initPluginData();
+    if (englishReady?.backupPath) {
+      console.log("[EnglishLearning] 检测到空库，已留存副本:", englishReady.backupPath);
+    }
+    if (!englishReady?.ok) {
+      console.warn("[EnglishLearning] 插件库初始化未完成:", englishReady?.reason || "未知原因");
+    }
+  } catch (error) {
+    console.warn("[EnglishLearning] 插件库初始化失败:", error?.message || error);
+  }
+
+  // 移动端互通：局域网 HTTP 网关（个人使用，按需开启；关闭即停）
+  try {
+    interop.configure({
+      getStaticRoot: () => path.join(__dirname, "dist"),
+      getDeviceId: () => {
+        try { return storage.ensureDeviceId(); } catch { return ""; }
+      },
+      getVersion: () => app.getVersion(),
+      getBuildTime: () => {
+        try {
+          return fs.statSync(app.getAppPath()).mtime.toISOString();
+        } catch {
+          return "";
+        }
+      },
+      getDevicesPath: () => path.join(app.getPath("userData"), "interop-devices.json"),
+      log: (message) => console.log(message),
+    });
+    interop.attach({ ipcMain });
+  } catch (error) {
+    console.warn("[Interop] 初始化失败:", error?.message || error);
   }
 
   // WP-07 本地自动备份：启动先检查当天是否已备份，运行中每小时再检查一次（同一天不会重复）
@@ -176,12 +437,21 @@ app.whenReady().then(() => {
     console.error('[Import] 启动恢复暂存题目失败:', error);
   }
 
-  createWindow();
+  mainWindow = createWindow();
+  // 主窗口一关就把分析窗口一起收掉：否则程序会只剩一个没有入口的分析窗口，
+  // 用户在任务栏里点关闭也退不干净。
+  mainWindow.on("closed", () => {
+    for (const entry of analysisWindows.values()) {
+      if (!entry.win.isDestroyed()) entry.win.close();
+    }
+    analysisWindows.clear();
+    mainWindow = null;
+  });
   updater.initUpdater();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+      mainWindow = createWindow();
     }
   });
 }).catch((error) => {
@@ -189,6 +459,51 @@ app.whenReady().then(() => {
   console.error("[App] 启动失败:", error);
   dialog.showErrorBox("StudyStudio 启动失败", String(error?.stack || error?.message || error));
   app.quit();
+});
+
+// IPC 处理器 - 学科分析独立窗口
+ipcMain.handle("analysis:openWindow", (event, payload = {}) => {
+  try {
+    const token = createAnalysisWindow({
+      pluginId: payload?.pluginId,
+      seed: payload?.seed || null,
+    });
+    return { success: true, token };
+  } catch (error) {
+    return { success: false, error: error?.message || String(error) };
+  }
+});
+
+// 分析窗口启动时按 token 取回 seed；取完不删，刷新页面还能复原
+ipcMain.handle("analysis:launch", (event, token) => {
+  const entry = analysisWindows.get(String(token || ''));
+  if (!entry) return { success: false, error: "分析窗口已失效，请从主界面重新打开" };
+  return {
+    success: true,
+    pluginId: entry.pluginId,
+    seed: entry.seed,
+    windowTitle: entry.seed?.questionLabel || entry.seed?.questionTitle || "",
+  };
+});
+
+// 分析窗口里点「去 AI 答疑」：不自己开新会话，把主窗口切回同一个会话
+ipcMain.handle("analysis:returnToChat", (event, payload = {}) => {
+  const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  if (!target) return { success: false, error: "主窗口已关闭" };
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
+  target.webContents.send("analysis:returnToChat", {
+    sessionId: String(payload?.sessionId || ""),
+    prompt: String(payload?.prompt || ""),
+  });
+  return { success: true };
+});
+
+ipcMain.handle("analysis:closeWindow", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) win.close();
+  return { success: true };
 });
 
 // IPC 处理器 - 数据库操作
@@ -207,6 +522,14 @@ ipcMain.handle("db:getQuestionsByIds", (event, ids) => {
 // 题目补答案：文字答案与图片答案分开走，图片先落盘再写引用
 ipcMain.handle("question:updateAnswer", (event, input = {}) => {
   return database.updateQuestionAnswer(input.questionId, input);
+});
+
+// 人工最小校正：分类（科目/模块/章节/知识点）与题干/选项，AI 判错时使用
+ipcMain.handle("question:updateTaxonomy", (event, input = {}) => {
+  return database.updateQuestionTaxonomy(input || {});
+});
+ipcMain.handle("question:updateContent", (event, input = {}) => {
+  return database.updateQuestionContent(input || {});
 });
 
 // 缺答案题目让 AI 先给参考答案：只返回结果，是否入库由用户在答案面板确认
@@ -250,8 +573,22 @@ ipcMain.handle("db:savePracticeRecord", (event, record) => {
   return true;
 });
 
-ipcMain.handle("db:getPracticeRecords", () => {
+ipcMain.handle("db:getPracticeRecords", (event, options) => {
+  if (options && typeof options === "object") return database.getPracticeRecordsPage(options);
   return database.getPracticeRecords();
+});
+
+ipcMain.handle("db:getPracticeRecordsPage", (event, options) => {
+  return database.getPracticeRecordsPage(options || {});
+});
+
+ipcMain.handle("db:repairPracticeRecords", (event, input) => {
+  return database.repairPracticeRecords(input || {});
+});
+
+// 迁移在启动时同步执行；此通道用于渲染层在数据页首屏前确认数据已就绪
+ipcMain.handle("migration:waitReady", () => {
+  return { ready: Boolean(database.getDatabase()) };
 });
 
 ipcMain.handle("db:addWrongQuestion", (event, input) => {
@@ -275,6 +612,10 @@ ipcMain.handle("db:getWrongQuestionById", (event, id) => {
 
 ipcMain.handle("db:saveCustomWrongQuestion", (event, input) => {
   return database.saveCustomWrongQuestion(input || {});
+});
+
+ipcMain.handle("db:updateWrongQuestionTaxonomy", (event, input) => {
+  return database.updateWrongQuestionTaxonomy(input || {});
 });
 
 ipcMain.handle("db:reviewWrongQuestion", (event, input) => {
@@ -425,6 +766,187 @@ ipcMain.handle("db:getTodayStats", () => {
   return database.getTodayStats();
 });
 
+// 中译英复习：独立数据域，不写题库 / 错题本 / 笔记
+ipcMain.handle("translation:import", async (event, options = {}) => {
+  const result = await dialog.showOpenDialog({
+    title: "导入中译英词条",
+    properties: ["openFile"],
+    filters: [
+      { name: "词条文件", extensions: ["docx", "csv", "tsv", "txt"] },
+      { name: "所有文件", extensions: ["*"] },
+    ],
+  });
+  if (result.canceled || !result.filePaths?.length) return { canceled: true };
+  return translationReview.importFile(result.filePaths[0], options);
+});
+
+ipcMain.handle("translation:importPath", (event, { filePath, ...options } = {}) => {
+  return translationReview.importFile(filePath, options);
+});
+
+ipcMain.handle("translation:listDecks", () => translationReview.listDecks());
+ipcMain.handle("translation:listTags", () => translationReview.listTags());
+ipcMain.handle("translation:listCards", (event, filters = {}) => translationReview.listCards(filters));
+ipcMain.handle("translation:listCardsPage", (event, filters = {}) => translationReview.listCardsPage(filters));
+ipcMain.handle("translation:getQueue", (event, options = {}) => translationReview.getQueue(options));
+ipcMain.handle("translation:getStats", () => translationReview.getStats());
+ipcMain.handle("translation:submitReview", (event, input = {}) => translationReview.submitReview(input));
+ipcMain.handle("translation:getWrongBook", () => translationReview.getWrongBook());
+ipcMain.handle("translation:resetWrongCount", (event, payload = {}) => translationReview.resetWrongCount(payload || {}));
+ipcMain.handle("translation:resetSubject", (event, subject) => translationReview.resetSubject(subject));
+ipcMain.handle("translation:getCategoryStats", () => translationReview.getCategoryStats());
+ipcMain.handle("translation:setCategory", (event, payload = {}) => translationReview.setCardCategory(payload || {}));
+ipcMain.handle("translation:setStar", (event, payload = {}) => translationReview.setCardStar(payload || {}));
+ipcMain.handle("translation:updateCard", (event, payload = {}) => translationReview.updateCard(payload || {}));
+ipcMain.handle("translation:deleteCard", (event, payload = {}) => translationReview.deleteCard(payload || {}));
+ipcMain.handle("translation:reclassify", () => translationReview.reclassifyCards());
+ipcMain.handle("translation:aiStatus", () => translationReview.aiStatus());
+ipcMain.handle("translation:aiEnrich", (event, payload = {}) => translationReview.aiEnrichBatch(payload?.batchId));
+ipcMain.handle("translation:candidates", (event, payload = {}) => translationReview.listCandidates(payload || {}));
+ipcMain.handle("translation:confirmCandidates", (event, payload = {}) => translationReview.confirmCandidates(payload || {}));
+ipcMain.handle("translation:purgeLegacy", (event, payload = {}) => translationReview.purgeLegacyCards(payload || {}));
+ipcMain.handle("translation:rebuild", (event, payload = {}) => translationReview.rebuildLibrary(payload || {}));
+// 「观看单词」停留位置：桌面与平板共享同一份记忆（词库 / 卡片进度 / 小测进度）
+ipcMain.handle("translation:viewPositionGet", () => viewPositionStore.get());
+ipcMain.handle("translation:viewPositionSet", (event, value = {}) => viewPositionStore.set(value));
+
+// 英语学习插件：练习模式（跟打 / 自测，独立记录、不触发 FSRS）
+const wrapPractice = (handler) => async (event, payload = {}) => {
+  try {
+    const data = await handler(payload || {});
+    if (data && data.ok === false) {
+      return { ok: false, code: data.code || "E-PRAC-008", message: data.message || "" };
+    }
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, code: error?.code || "E-PRAC-008", message: error?.message || "练习操作失败" };
+  }
+};
+ipcMain.handle("translation:practiceSession", wrapPractice((payload) => practiceService.openPracticeSession(payload)));
+ipcMain.handle("translation:practiceQuestion", wrapPractice((payload) => practiceService.getPracticeQuestion(payload)));
+ipcMain.handle("translation:practiceSubmit", wrapPractice((payload) => practiceService.submitPractice(payload)));
+ipcMain.handle("translation:practiceSkip", wrapPractice((payload) => practiceService.skipPractice(payload)));
+ipcMain.handle("translation:practiceClose", wrapPractice((payload) => practiceService.closePractice(payload)));
+ipcMain.handle("translation:practiceStats", wrapPractice((payload) => practiceService.getPracticeStats(payload)));
+ipcMain.handle("translation:practiceExport", wrapPractice((payload) => practiceService.exportPracticeCsv(payload)));
+
+// 英语学习插件：卡片模板 / 手动改判 / 附注
+ipcMain.handle("translation:templateList", (event, payload = {}) => templateService.listTemplates(payload || {}));
+ipcMain.handle("translation:templateSave", (event, payload = {}) => templateService.saveTemplate(payload || {}));
+ipcMain.handle("translation:templateArchive", (event, payload = {}) => templateService.archiveTemplate(payload || {}));
+ipcMain.handle("translation:templatePreview", (event, payload = {}) => templateService.previewApply(payload || {}));
+ipcMain.handle("translation:templateApply", (event, payload = {}) => templateService.applyTemplate(payload || {}));
+ipcMain.handle("translation:templateRollback", (event, payload = {}) => templateService.rollbackApply(payload || {}));
+ipcMain.handle("translation:ratingOverride", (event, payload = {}) => ratingService.overrideRating(payload || {}));
+ipcMain.handle("translation:ratingUndo", (event, payload = {}) => ratingService.undoOverride(payload || {}));
+ipcMain.handle("translation:ratingStats", (event, payload = {}) => ratingService.getOverrideStats(payload || {}));
+ipcMain.handle("translation:noteSet", (event, payload = {}) => noteService.setNote(payload || {}));
+ipcMain.handle("translation:noteGet", (event, payload = {}) => noteService.getNote(payload || {}));
+ipcMain.handle("translation:noteOrphans", (event, payload = {}) => noteService.listOrphans(payload || {}));
+ipcMain.handle("translation:noteClaim", (event, payload = {}) => noteService.claimOrphan(payload || {}));
+ipcMain.handle("translation:treeGet", (event, payload = {}) => treeService.getRelations(payload || {}));
+ipcMain.handle("translation:treeEnrich", async (event, payload = {}) => treeService.enrich(payload || {}));
+ipcMain.handle("translation:cardPromote", (event, payload = {}) => treeService.promoteExtension(payload || {}));
+ipcMain.handle("translation:sentenceBreakdown", (event, payload = {}) => sentenceService.breakdown(payload || {}));
+ipcMain.handle("translation:sentenceBreakdownText", (event, payload = {}) => sentenceService.breakdownText(payload || {}));
+
+// 英语学习插件：真题卷导入与标记
+ipcMain.handle("paper:import", async (event, options = {}) => {
+  const result = await dialog.showOpenDialog({
+    title: "导入英语真题卷",
+    properties: ["openFile"],
+    filters: [
+      { name: "试卷文件", extensions: ["pdf", "docx", "txt"] },
+      { name: "所有文件", extensions: ["*"] },
+    ],
+  });
+  if (result.canceled || !result.filePaths?.length) return { canceled: true };
+  return paperService.importPaper({ filePath: result.filePaths[0], ...options });
+});
+
+ipcMain.handle("paper:importPath", (event, { filePath, ...options } = {}) => {
+  return paperService.importPaper({ filePath, ...options });
+});
+
+ipcMain.handle("paper:answerImport", async (event, options = {}) => {
+  const result = await dialog.showOpenDialog({
+    title: "上传解析试卷",
+    properties: ["openFile"],
+    filters: [
+      { name: "解析卷", extensions: ["pdf", "docx", "txt"] },
+      { name: "所有文件", extensions: ["*"] },
+    ],
+  });
+  if (result.canceled || !result.filePaths?.length) return { canceled: true };
+  const svc = require("./src/main/english/paper/answerImport.js");
+  svc.attach({ getDb: () => translationReview.getPracticeDb() });
+  return svc.importAnswerDoc({ filePath: result.filePaths[0], ...options });
+});
+
+ipcMain.handle("plugins:listAiActions", () => aiActionRegistry.listActions());
+ipcMain.handle("plugins:executeAiAction", async (event, payload = {}) => {
+  const action = payload.action || {};
+  const type = payload.type || action.type;
+  const found = aiActionRegistry.findAction(type);
+  if (!found) throw new Error(`插件动作不可用：${type}`);
+  return found.execute(action);
+});
+
+ipcMain.handle("paper:list", () => paperService.listPapers());
+ipcMain.handle("paper:get", (event, payload = {}) => paperService.getPaper(payload || {}));
+ipcMain.handle("paper:delete", (event, payload = {}) => paperService.deletePaper(payload || {}));
+ipcMain.handle("paper:addMark", (event, payload = {}) => paperService.addMark(payload || {}));
+ipcMain.handle("paper:removeMark", (event, payload = {}) => paperService.removeMark(payload || {}));
+ipcMain.handle("paper:addToDeck", (event, payload = {}) => paperService.addMarkToDeck(payload || {}));
+
+// paper 阅读新通道（P1）：overview / block / reviewList / reviewUpdate / reExtract
+try {
+  const paperImportService = require("./src/main/english/paper/importService.js");
+  const paperReader = require("./src/main/english/paper/reader.js");
+  paperImportService.attach({ getDb: () => translationReview.getPracticeDb() });
+  paperReader.attach({ getDb: () => translationReview.getPracticeDb() });
+  require("./src/main/english/paper/ipc.js").register({
+    ipcMain,
+    getDb: () => translationReview.getPracticeDb(),
+    getSettings: () => database.getAISettings(),
+    aiStatus: (settings) => {
+      const hasKey = Boolean(settings && (
+        settings.apiKey
+        || (settings.aiRoles && Object.values(settings.aiRoles).some((role) => role && role.apiKey))
+      ));
+      return { available: hasKey, message: hasKey ? "" : "尚未配置 AI" };
+    },
+    aiComplete: (options) => require("./src/main/ai/index.js").complete(database.getAISettings(), options),
+  });
+} catch (error) {
+  console.warn("[EnglishPaper] 阅读通道装配失败:", error?.message || error);
+}
+
+// 写作模块：标记写作词汇 → 词库 / 积累本
+try {
+  require("./src/main/english/writing/ipc.js").register({
+    ipcMain,
+    getDb: () => translationReview.getPracticeDb(),
+    getSettings: () => database.getAISettings(),
+    aiStatus: (settings) => {
+      const hasKey = Boolean(settings && (
+        settings.apiKey
+        || (settings.aiRoles && Object.values(settings.aiRoles).some((role) => role && role.apiKey))
+      ));
+      return { available: hasKey, message: hasKey ? "" : "尚未配置 AI" };
+    },
+    aiComplete: (options) => require("./src/main/ai/index.js").complete(database.getAISettings(), options),
+    dataTrash,
+  });
+} catch (error) {
+  console.warn("[EnglishWriting] 通道装配失败:", error?.message || error);
+}
+
+// 英语学习插件：数据源与自检/修复
+ipcMain.handle("english:readSource", () => translationReview.getReadSource());
+ipcMain.handle("english:doctor", () => englishDoctor.selfCheck());
+ipcMain.handle("english:doctor:action", (event, payload = {}) => englishDoctor.action(payload || {}));
+
 ipcMain.handle("db:getHeatmapData", (event, days) => {
   return database.getHeatmapData(days || 90);
 });
@@ -470,7 +992,19 @@ ipcMain.handle("db:getAIChatMessages", (event, sessionId, limit) => {
 });
 
 ipcMain.handle("db:addAIChatMessage", (event, input) => {
-  return database.addAIChatMessage(input || {});
+  const row = database.addAIChatMessage(input || {});
+  // 分析窗口和主窗口共用同一条会话：谁写进来都要让另一个窗口重新拉一次，
+  // 否则用户会看到「我在分析窗口问的，回到 AI 答疑页却没有」。
+  const sessionId = String(row?.session_id || input?.sessionId || '').trim();
+  if (sessionId) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || win.webContents.id === event.sender.id) continue;
+      try {
+        win.webContents.send("aiChat:sessionTouched", { sessionId, messageId: row?.id || '' });
+      } catch { /* 窗口正在关闭，忽略 */ }
+    }
+  }
+  return row;
 });
 
 ipcMain.handle("db:renameAIChatSession", (event, sessionId, title) => {
@@ -493,21 +1027,23 @@ ipcMain.handle("db:deleteAIChatSession", (event, sessionId) => {
   return result;
 });
 
-ipcMain.handle("db:exportAllData", () => {
-  return database.exportAllData();
+ipcMain.handle("db:exportAllData", (event, options) => {
+  return database.exportAllData(options || {});
 });
 
-ipcMain.handle("db:exportBackupFile", async (event, clientState) => {
-  const snapshot = database.exportAllData();
+ipcMain.handle("db:exportBackupFile", async (event, clientState, options) => {
+  const snapshot = database.exportAllData(options || {});
   const payload = {
     ...snapshot,
     kind: "openexam-backup",
-    version: 2,
+    version: snapshot.version,
     app: { name: "OpenExam", version: app.getVersion() },
     client_state: clientState && typeof clientState === "object" ? clientState : {},
   };
   const result = await dataBackup.saveBackupFile(BrowserWindow.fromWebContents(event.sender), payload);
-  return result?.canceled ? { canceled: true } : { ...result, stats: snapshot.stats };
+  return result?.canceled
+    ? { canceled: true }
+    : { ...result, stats: snapshot.stats, containsSecrets: snapshot.containsSecrets };
 });
 
 ipcMain.handle("db:importBackupFile", async (event) => {
@@ -519,15 +1055,19 @@ ipcMain.handle("db:importBackupFile", async (event) => {
     canceled: false,
     filePath: opened.filePath,
     importedAt: result.imported_at,
+    version: result.version,
     stats: result.stats,
+    counters: result.counters,
+    skipped: result.skipped,
+    warnings: result.warnings,
     clientState: opened.payload?.client_state && typeof opened.payload.client_state === "object"
       ? opened.payload.client_state
       : {},
   };
 });
 
-ipcMain.handle("db:resetUserData", () => {
-  return database.resetUserData();
+ipcMain.handle("db:resetUserData", (event, options) => {
+  return database.resetUserData(options || {});
 });
 
 ipcMain.handle("db:clearAllData", () => {
@@ -612,6 +1152,12 @@ ipcMain.handle("note:save", (event, input) => {
   return saved;
 });
 
+ipcMain.handle("note:saveBatch", (event, input) => {
+  const result = database.saveBatchNotes(input || {});
+  obsidianSync.schedulePush();
+  return result;
+});
+
 ipcMain.handle("note:list", (event, options) => {
   return database.getNotes(options || {});
 });
@@ -640,6 +1186,15 @@ ipcMain.handle("note:tags", () => {
 ipcMain.handle("note:tree", () => {
   const subjectManager = require("./src/main/subjectManager.js");
   return database.buildNoteTree(subjectManager.getSubjects());
+});
+
+// 某科目知识清单里的章节模块：供编辑器「所属章节」下拉手动改分类用
+ipcMain.handle("note:modules", (event, subjectId) => {
+  try {
+    return { success: true, modules: database.inventoryModulesForSubject(String(subjectId || "")) };
+  } catch (error) {
+    return { success: false, modules: [], error: error?.message || "读取章节模块失败" };
+  }
 });
 
 /** 笔记候选：按标题/关键词列出，带科目、更新时间、字数 */
@@ -673,6 +1228,17 @@ ipcMain.handle("note:applyEdit", (event, input = {}) => {
   }
 });
 
+/** 只改章节分类（不改正文）：模块号必须命中本科目知识清单，未命中回候选让用户重选 */
+ipcMain.handle("note:classify", (event, input = {}) => {
+  try {
+    const result = database.classifyNote(input || {});
+    if (result?.ok) obsidianSync.schedulePush();
+    return result;
+  } catch (error) {
+    return { ok: false, message: error?.message || "笔记分类失败" };
+  }
+});
+
 /* --------------------------------------------- 笔记 AI 助教 / Obsidian 桥接 */
 
 ipcMain.handle("note:tutor", (event, input) => {
@@ -685,6 +1251,15 @@ ipcMain.handle("note:addImage", (event, input) => {
 
 ipcMain.handle("note:removeImage", (event, input) => {
   return noteAssets.removeImage(input || {});
+});
+
+// 讲义配图：按 IR kind 分派到数学/控制/电路/相量引擎，返回含 diagram 的结果供前端渲染
+ipcMain.handle("note:solveFigure", (event, input) => {
+  try {
+    return require("./src/main/noteFigures.js").solveNoteFigure(input || {});
+  } catch (error) {
+    return { ok: false, error: error?.message || "生成示图失败" };
+  }
 });
 
 /* --------------------------------------------- Obsidian 联动（Node 引擎） */
@@ -1526,6 +2101,7 @@ ipcMain.handle("aiChat:chatStreamStart", async (event, payload = {}) => {
         subjectId: payload.subjectId,
         sessionId: payload.sessionId,
         questionContext: payload.questionContext,
+        diagramContext: payload.diagramContext,
         signal: abortController.signal,
         onDelta: (delta) => emitAiChatEvent(sender, { requestId, type: "delta", delta }),
       });
@@ -1585,18 +2161,63 @@ ipcMain.handle("aiChat:saveSessionAnalysis", (event, { sessionId, analysis } = {
 
 /** 题目级分析缓存：同一道题在新会话里重开工作台时直接复用，避免重新读题 / 重新求解 */
 ipcMain.handle("analysis:getCache", (event, payload = {}) => {
+  const { ANALYSIS_VERSION } = require("./src/main/plugins/manifest.js");
   try {
-    return database.getQuestionAnalysisCache(payload || {});
+    const direct = database.getQuestionAnalysisCache(payload || {});
+    if (!direct?.success || direct.cache) {
+      return direct?.success ? { ...direct, currentAnalysisVersion: ANALYSIS_VERSION } : direct;
+    }
+    const requested = String(payload?.pluginId || "").trim();
+    if (!["circuit-diagram", "electrical-machines-diagram"].includes(requested)) return direct;
+    const legacy = database.getQuestionAnalysisCache({
+      questionId: payload.questionId,
+      pluginId: "electrical-analysis",
+    });
+    if (!legacy?.success || !legacy.cache) return direct;
+    const oldKind = String(legacy.cache.ir?.kind || "").trim();
+    const engines = analysisPlugins.pluginEngines(requested);
+    if (oldKind && engines.includes(oldKind)) {
+      return {
+        success: true,
+        currentAnalysisVersion: ANALYSIS_VERSION,
+        cache: {
+          ...legacy.cache,
+          fallbackFrom: "electrical-analysis",
+          reusedAs: requested,
+          kindVerified: true,
+        },
+      };
+    }
+    return {
+      success: true,
+      currentAnalysisVersion: ANALYSIS_VERSION,
+      cache: null,
+      fallbackRejected: {
+        reason: oldKind ? "kind_mismatch" : "kind_missing",
+        oldKind,
+      },
+    };
   } catch (error) {
     return { success: false, cache: null, error: error?.message || '读取分析缓存失败' };
   }
 });
 
 ipcMain.handle("analysis:saveCache", (event, payload = {}) => {
+  const { ANALYSIS_VERSION } = require("./src/main/plugins/manifest.js");
   try {
-    return database.saveQuestionAnalysisCache(payload || {});
+    // 顺手做过期/超量清理，避免缓存只增不删越占越大
+    database.pruneQuestionAnalysisCache?.({ maxAgeDays: 45, maxRows: 2000 });
+    return database.saveQuestionAnalysisCache({ ...(payload || {}), analysisVersion: ANALYSIS_VERSION });
   } catch (error) {
     return { success: false, error: error?.message || '写入分析缓存失败' };
+  }
+});
+
+ipcMain.handle("analysis:deleteCache", (event, payload = {}) => {
+  try {
+    return database.deleteQuestionAnalysisCache(payload || {});
+  } catch (error) {
+    return { success: false, error: error?.message || '删除分析缓存失败' };
   }
 });
 
@@ -1613,6 +2234,221 @@ ipcMain.handle("subject:list", () => {
 
 ipcMain.handle("subject:get", (event, id) => {
   return subjectManager.getSubject(id);
+});
+
+/* --------------------------------------------- 存储与同步 */
+
+async function chooseStorageDirectory(payload = {}) {
+  const picked = await dialog.showOpenDialog({
+    title: payload.title || "选择目录",
+    defaultPath: payload.defaultPath || undefined,
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (picked.canceled || !picked.filePaths?.length) return { success: false, canceled: true };
+  return { success: true, path: picked.filePaths[0] };
+}
+
+function allowedOpenRoots() {
+  return [storage.getStudyRoot(), storage.getPluginRoot(), storage.getSyncRoot()]
+    .filter(Boolean)
+    .map((item) => pathGuard.normalizePath(item))
+    .filter((item) => item.ok)
+    .map((item) => item.path);
+}
+
+ipcMain.handle("storage:getConfig", () => storage.getConfig());
+
+ipcMain.handle("storage:validateRoot", (event, payload = {}) => storage.validateRoot(payload || {}));
+
+ipcMain.handle("storage:setPluginRoot", (event, payload = {}) => storage.savePluginRoot(payload || {}));
+
+ipcMain.handle("storage:setSyncRoot", (event, payload = {}) => storage.saveSyncRoot(payload || {}));
+
+ipcMain.handle("storage:initPluginRoot", (event, payload = {}) => storage.initPluginRoot(payload || {}));
+
+ipcMain.handle("storage:chooseDirectory", (event, payload = {}) => chooseStorageDirectory(payload || {}));
+
+ipcMain.handle("storage:openRoot", async (event, payload = {}) => {
+  const normalized = pathGuard.normalizePath(String(payload?.path || "").trim());
+  if (!normalized.ok) return { success: false, error: normalized.message };
+  const allowed = allowedOpenRoots().some((item) => item.toLowerCase() === normalized.path.toLowerCase())
+    || pathGuard.isInside(storage.getPluginRoot(), normalized.path);
+  if (!allowed) return { success: false, error: "只能打开已配置的存储目录或插件子目录" };
+  if (!fs.existsSync(normalized.path)) return { success: false, error: "目录不存在" };
+  const error = await shell.openPath(normalized.path);
+  return error ? { success: false, error } : { success: true, path: normalized.path };
+});
+
+/* ---------------------------------------- 英语学习插件数据承接（P2） */
+
+ipcMain.handle("storage:translationStatus", () => {
+  const mainDb = database.getDatabase();
+  if (!mainDb) return { success: false, error: "数据库尚未初始化" };
+  return {
+    success: true,
+    plan: translationMigrate.planTranslationMigration(mainDb),
+    legacyPresent: translationMigrate.legacyTablesPresent(mainDb),
+    pluginRoot: storage.getPluginRoot(),
+    pluginRootState: storage.validateRoot({ kind: "plugin", path: storage.getPluginRoot() }).state,
+  };
+});
+
+ipcMain.handle("storage:migrateTranslation", async (event, payload = {}) => {
+  const mainDb = database.getDatabase();
+  if (!mainDb) return { success: false, error: "数据库尚未初始化" };
+  const rootStatus = storage.validateRoot({ kind: "plugin", path: storage.getPluginRoot() });
+  if (rootStatus.state !== "ready") {
+    return { success: false, error: "插件目录不可用，请先在「设置 → 存储与同步」初始化插件目录" };
+  }
+  if (!translationMigrate.legacyTablesPresent(mainDb).length) {
+    return { success: false, error: "主库已没有 translation_* 旧表，无需再次承接" };
+  }
+
+  const backup = await databaseBackup.createBackup(mainDb, "manual");
+  const backupValid = backup.success ? databaseBackup.validateBackup(backup.backup.name) : { success: false };
+
+  let migration = null;
+  try {
+    const store = analysisPlugins.getDataStore();
+    const pluginDb = store.openDatabase("english-learning", "english-learning.db");
+    translationReview.ensureSchema(pluginDb);
+    migration = translationMigrate.migrateTranslationData({ mainDb, pluginDb });
+    if (migration.rejects?.length) {
+      const dataDir = store.ensureDataDir("english-learning").path;
+      fs.writeFileSync(
+        path.join(dataDir, "migration-rejects.jsonl"),
+        migration.rejects.map((item) => JSON.stringify(item)).join("\n"),
+        "utf8",
+      );
+    }
+  } catch (error) {
+    return { success: false, error: `承接英语数据失败：${error.message}`, backup: backup.backup || null };
+  }
+
+  const deviceId = storage.ensureDeviceId();
+  const batchId = `${deviceId}-${Date.now()}`;
+  let records = null;
+  let retiredRecorded = false;
+  try {
+    records = createRecords(mainDb);
+    records.createBatch({
+      id: batchId,
+      deviceId,
+      stage: "copy",
+      backupDir: backup.backup?.name || "",
+    });
+    (migration.tables || []).forEach((item) => records.createItem({
+      batchId,
+      pluginId: item.table,
+      source: "main",
+      target: "english-learning",
+      itemCount: item.targetRows,
+      stage: "verify",
+    }));
+    // 先记录待删表清单，满足删表门禁第 3 条
+    records.finishBatch({
+      id: batchId,
+      stage: "done",
+      retiredTables: { tables: migration.tables || [], backup: backup.backup?.name || "" },
+    });
+    retiredRecorded = true;
+  } catch (error) {
+    console.warn("[Storage] 记录英语数据承接批次失败:", error?.message || error);
+  }
+
+  const gates = translationMigrate.verifyGates({
+    backupOk: Boolean(backup.success),
+    backupValid: Boolean(backupValid.success),
+    tables: migration.tables || [],
+    retiredRecorded,
+  });
+
+  let retired = null;
+  if (payload.confirmRetire === true && gates.ok) {
+    retired = translationMigrate.retireTranslationTables(mainDb, { gates });
+  }
+
+  return {
+    success: Boolean(migration.success),
+    batchId,
+    backup: backup.backup || null,
+    backupValid: Boolean(backupValid.success),
+    tables: migration.tables || [],
+    rejects: migration.rejects || [],
+    gates,
+    retired,
+    legacyPresent: translationMigrate.legacyTablesPresent(mainDb),
+  };
+});
+
+/* ---------------------------------------- 旧库空表清理（0 行时直接删，进数据回收站） */
+
+ipcMain.handle("storage:cleanupEmptyLegacyTables", () => {
+  const mainDb = database.getDatabase();
+  if (!mainDb) return { success: false, error: "数据库尚未初始化" };
+  const result = translationMigrate.dropEmptyLegacyTables(mainDb);
+  if (!result.success) return result;
+  if (result.tables.length) {
+    dataTrash.pushItem({
+      kind: "legacy-tables",
+      label: `旧库空表 ${result.tables.length} 张`,
+      detail: result.tables.map((item) => item.name).join("、"),
+      payload: { tables: result.tables },
+    });
+  }
+  return { ...result, legacyPresent: translationMigrate.legacyTablesPresent(mainDb) };
+});
+
+/* ---------------------------------------- 数据回收站 */
+
+function refreshTrashState() {
+  dataTrash.init({ stateFile: path.join(analysisPlugins.pluginRoot(), ".studystudio", "data-trash.json") });
+}
+
+ipcMain.handle("storage:trashList", () => {
+  refreshTrashState();
+  return dataTrash.listItems();
+});
+
+ipcMain.handle("storage:trashRestore", (event, payload = {}) => {
+  refreshTrashState();
+  return dataTrash.restoreItem(payload || {});
+});
+
+ipcMain.handle("storage:trashRemove", (event, payload = {}) => {
+  refreshTrashState();
+  return dataTrash.removeItem(payload || {});
+});
+
+/* ---------------------------------------- 插件目录迁移（旧目录 → 插件根） */
+
+ipcMain.handle("storage:planMigration", () => migrationService.plan());
+
+ipcMain.handle("storage:runMigration", (event, payload = {}) => migrationService.run(payload || {}));
+
+ipcMain.handle("storage:lastMigration", () => migrationService.lastMigration());
+
+ipcMain.handle("storage:rollbackMigration", (event, payload = {}) => migrationService.rollback(payload || {}));
+
+/* ---------------------------------------- 双端同步（个人云盘 / 局域网共享） */
+
+ipcMain.handle("sync:getStatus", () => syncService.status());
+
+ipcMain.handle("sync:run", (event, payload = {}) => syncService.run(payload || {}));
+
+ipcMain.handle("sync:setSessionSync", (event, payload = {}) => syncService.setSessionSync(payload || {}));
+
+ipcMain.handle("sync:openConflicts", async () => {
+  const root = storage.getSyncRoot();
+  if (!root) return { success: false, error: "尚未配置同步目录" };
+  const dir = path.join(root, "conflicts");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const error = await shell.openPath(dir);
+    return error ? { success: false, error } : { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
 });
 
 /* --------------------------------------------- 学科分析插件 */
@@ -1642,16 +2478,95 @@ ipcMain.handle("plugins:import", async () => {
 
 ipcMain.handle("plugins:importFile", (event, filePath) => analysisPlugins.importFromFile(filePath));
 
-ipcMain.handle("plugins:remove", (event, id) => analysisPlugins.removePlugin(id));
+ipcMain.handle("plugins:rootInfo", () => analysisPlugins.getRootInfo());
+
+ipcMain.handle("plugins:bundledStatus", () => analysisPlugins.bundledStatus());
+
+ipcMain.handle("plugins:seedBundled", (event, payload = {}) => analysisPlugins.seedBundled(payload || {}));
+
+ipcMain.handle("plugins:updateBundled", (event, payload = {}) => analysisPlugins.updateBundled(payload || {}));
+
+ipcMain.handle("plugins:migrationPlan", () => analysisPlugins.migrationPlan());
+
+ipcMain.handle("plugins:migrate", (event, payload = {}) => analysisPlugins.migratePlugins(payload || {}));
+
+ipcMain.handle("plugins:migrationLast", () => analysisPlugins.migrationLast());
+
+ipcMain.handle("plugins:migrationRollback", (event, payload = {}) => analysisPlugins.migrationRollback(payload || {}));
+
+ipcMain.handle("plugins:repoList", () => analysisPlugins.repoList());
+
+ipcMain.handle("plugins:checkUpdates", (event, payload = {}) => analysisPlugins.checkPluginUpdates(payload || {}));
+
+ipcMain.handle("plugins:installFromRepo", (event, payload = {}) => analysisPlugins.installFromRepo(payload || {}));
+
+ipcMain.handle("plugins:installLocalPackage", (event, payload = {}) => analysisPlugins.installLocalPackage(payload || {}));
+
+ipcMain.handle("plugins:autoImport", (event, payload = {}) => analysisPlugins.autoImportPlugins(payload || {}));
+
+ipcMain.handle("plugins:update", (event, payload = {}) => analysisPlugins.installFromRepo(payload || {}));
+
+ipcMain.handle("plugins:inspect", (event, id) => analysisPlugins.inspectRemoval(id));
+
+ipcMain.handle("plugins:deleted", () => analysisPlugins.listDeletedPlugins());
+
+ipcMain.handle("plugins:remove", (event, payload) => analysisPlugins.removePlugin(payload));
+
+ipcMain.handle("plugins:restore", (event, payload) => analysisPlugins.restorePlugin(payload));
+
+// 备份已清理的删除记录：彻底移除时可先放进数据回收站
+ipcMain.handle("plugins:purgeDeleted", (event, payload = {}) => {
+  const result = analysisPlugins.purgeDeletedRecord(payload || {});
+  if (!result.success) return result;
+  refreshTrashState();
+  dataTrash.pushItem({
+    kind: "plugin-tombstone",
+    label: String(result.record?.name || result.record?.pluginId || payload?.id || "插件删除记录"),
+    detail: "已删除插件记录",
+    payload: { id: result.id, record: result.record },
+  });
+  return result;
+});
 
 ipcMain.handle("plugins:extract", (event, payload = {}) => analysisPlugins.extract(payload));
 
+/** 题目资产 → base64：供「问 AI → 学科分析」自动带入原图 */
+ipcMain.handle("assets:toBase64", (event, url) => questionAssets.assetToBase64(url));
+
 ipcMain.handle("plugins:solve", (event, payload = {}) => analysisPlugins.solve(payload));
+
+/** 电力系统等量变换：在用户确认原图之后调用 */
+ipcMain.handle("plugins:transform", (event, payload = {}) => analysisPlugins.transform(payload));
+
+/** 电力系统：用户确认原图后，AI 按题目要求做等效变换并解题 */
+ipcMain.handle("plugins:solvePower", (event, payload = {}) => analysisPlugins.solvePower(payload));
 
 ipcMain.handle("plugins:explain", (event, payload = {}) => analysisPlugins.explain(payload));
 
 /** 工作台左下角答疑：就当前相量图关系追问，可返回补充显示关系 */
 ipcMain.handle("plugins:assist", (event, payload = {}) => analysisPlugins.assist(payload || {}));
+
+/**
+ * 统一 AI 工作台：自动判题 → 抽取 →（人机 gate）→ 求解。
+ * 传 runId 时通过 plugins:orchestrate:event 流式推送进度事件。
+ */
+ipcMain.handle("plugins:orchestrate", async (event, payload = {}) => {
+  const runId = String(payload.runId || "");
+  const onEvent = runId
+    ? (detail) => {
+      try {
+        event.sender.send("plugins:orchestrate:event", { runId, event: detail });
+      } catch {
+        /* 窗口已关闭，忽略 */
+      }
+    }
+    : undefined;
+  try {
+    return await analysisPlugins.orchestrate({ ...payload, onEvent });
+  } catch (error) {
+    return { success: false, stage: "orchestrate", error: error?.message || String(error) };
+  }
+});
 
 /** 科目学习数据统计（题库/错题，含预置科目的分类联动） */
 ipcMain.handle("subject:stats", (event, id) => {
@@ -2106,7 +3021,7 @@ ipcMain.handle("subject:generateInventory", async (event, payload = {}) => {
 });
 
 /** 教材例题习题提取进题库（逐块进行，进度推给渲染层） */
-ipcMain.handle("subject:generateQuestions", async (event, { subjectId, settings, requestId, pages, title, paperId, source, materialIds } = {}) => {
+ipcMain.handle("subject:generateQuestions", async (event, { subjectId, settings, requestId, pages, title, paperId, source, materialIds, questionNo } = {}) => {
   const { controller } = getRecognitionController(requestId);
   const sender = event.sender;
   const send = (payload) => {
@@ -2122,6 +3037,7 @@ ipcMain.handle("subject:generateQuestions", async (event, { subjectId, settings,
       pages: pages || null,
       title: title || "",
       paperId: paperId || null,
+      questionNo: questionNo || "",
       // 来源：有主教材时主进程会优先主教材；没有主教材时可用 materialIds 限定补充资料
       source: source || "auto",
       materialIds: Array.isArray(materialIds) ? materialIds : [],
@@ -2168,6 +3084,7 @@ app.on("window-all-closed", () => {
 // 从 Dock 重新激活窗口时还要继续用同一个连接
 app.on("will-quit", () => {
   phoneUpload.stop("quit");
+  try { interop.stop(); } catch (error) { console.warn("[Interop] 关闭失败:", error?.message || error); }
   // 解析中途退出：结束仍在跑的 MinerU 提取器，避免留下孤儿进程
   try { parseProcesses.killAll(); } catch (error) { console.warn("[Parse] 结束解析子进程失败:", error?.message || error); }
   database.closeDatabase();

@@ -1,0 +1,228 @@
+.control-diagram {
+  --ctrl-grid: rgba(148, 163, 184, 0.35);
+  --ctrl-axis: var(--muted, #64748b);
+  --ctrl-curve-a: var(--accent, #2563eb);
+  --ctrl-curve-b: var(--info, #0ea5e9);
+  --ctrl-curve-c: var(--warning, #d97706);
+  --ctrl-marker: var(--danger, #dc2626);
+  --ctrl-band: rgba(217, 119, 6, 0.16);
+  --ctrl-approx: var(--warning, #d97706);
+  color: var(--text, #0f172a);
+}
+
+.control-diagram .ctrl-chart-frame {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px;
+  background: var(--surface, #ffffff);
+  overflow: hidden;
+}
+
+.control-diagram .ctrl-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  font-size: 12px;
+  color: var(--muted, #64748b);
+}
+
+.control-diagram .ctrl-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 7px;
+  background: var(--surface, #ffffff);
+  color: var(--text, #0f172a);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.control-diagram .ctrl-btn:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.control-diagram .ctrl-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.control-diagram .ctrl-btn.active {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.control-diagram .ctrl-canvas {
+  position: relative;
+  width: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.control-diagram .ctrl-canvas:active {
+  cursor: grabbing;
+}
+
+.control-diagram .ctrl-canvas svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.control-diagram .ctrl-approx-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--ctrl-band);
+  color: #92400e;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+}
+
+.control-diagram .ctrl-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line, #e2e8f0);
+  font-size: 10.5px;
+  color: var(--muted, #64748b);
+}
+
+.control-diagram .ctrl-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.control-diagram .ctrl-legend-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.control-diagram .ctrl-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px;
+  background: var(--surface, #ffffff);
+}
+
+.control-diagram .ctrl-field {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted, #64748b);
+}
+
+.control-diagram .ctrl-field input {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 7px;
+  background: var(--surface, #ffffff);
+  color: var(--text, #0f172a);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.control-diagram .ctrl-field input.invalid {
+  border-color: var(--danger, #dc2626);
+}
+
+.control-diagram .ctrl-field-note {
+  font-size: 10.5px;
+  color: var(--danger, #dc2626);
+}
+
+.control-diagram .ctrl-summary {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.control-diagram .ctrl-summary-item {
+  display: flex;
+  gap: 6px;
+}
+
+.control-diagram .ctrl-summary-dot {
+  color: var(--accent, #2563eb);
+}
+
+.control-diagram .ctrl-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.control-diagram .ctrl-overlay-panel {
+  width: 92vw;
+  height: 88vh;
+  background: var(--surface, #ffffff);
+  border-radius: 14px;
+  overflow: auto;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+}
+
+@media (max-width: 600px) {
+  .control-diagram .ctrl-overlay {
+    padding: 0;
+  }
+  .control-diagram .ctrl-overlay-panel {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+  }
+}
+
+.control-diagram .ctrl-node {
+  border: 1.5px solid var(--line, #cbd5e1);
+  background: var(--surface, #ffffff);
+  color: var(--text, #0f172a);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.control-diagram .ctrl-node.sum {
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+}
+
+.control-diagram .ctrl-node.input,
+.control-diagram .ctrl-node.output {
+  border-style: dashed;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-weight: 600;
+}
+
+.control-diagram .ctrl-node.takeoff {
+  border: none;
+  background: transparent;
+  width: 14px;
+  height: 14px;
+}
+
+.control-diagram .react-flow__edge-text {
+  font-size: 10px;
+  fill: var(--muted, #64748b);
+}
+
+.control-diagram .react-flow__edge-textbg {
+  fill: var(--surface, #ffffff);
+}

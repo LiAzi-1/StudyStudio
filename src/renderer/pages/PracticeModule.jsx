@@ -3,6 +3,7 @@ import { getRoleSettings, isRoleConfigured } from '../store/aiSettings.js';
 import { useDialog } from '../components/DialogProvider.jsx';
 import PaperList from './PaperList.jsx';
 import PracticeHistory from './PracticeHistory.jsx';
+import QuestionFieldEditorDialog from '../components/QuestionFieldEditorDialog.jsx';
 
 // 分类配置
 const categoryConfig = {
@@ -143,6 +144,8 @@ export default function PracticeModule({ onStartPractice, onImport, onHistory, o
   const [questionRows, setQuestionRows] = useState([]);
   const [questionLoading, setQuestionLoading] = useState(false);
   const [selectedQuestionIds, setSelectedQuestionIds] = useState([]);
+  // AI 分类判错时的人工最小校正：当前正在编辑分类的题
+  const [editCategoryTarget, setEditCategoryTarget] = useState(null);
   const reclassifyRequestRef = React.useRef('');
   const { alert: showAlert } = useDialog();
 
@@ -436,6 +439,14 @@ export default function PracticeModule({ onStartPractice, onImport, onHistory, o
   const stopReclassify = () => {
     const requestId = reclassifyRequestRef.current;
     if (requestId) window.openexam.ai?.cancelRecognition?.(requestId);
+  };
+
+  // 人工校正分类：只改当前题的科目/模块/章节/知识点，就地刷新列表，不重跑 AI
+  const saveCategoryEdit = async (payload) => {
+    const updated = await window.openexam?.question?.updateTaxonomy?.(payload);
+    if (!updated) return false;
+    setQuestionRows((rows) => rows.map((row) => (String(row.id) === String(payload.id) ? { ...row, ...updated } : row)));
+    return true;
   };
 
   if (loading) {
@@ -865,9 +876,16 @@ export default function PracticeModule({ onStartPractice, onImport, onHistory, o
                         <span style={{ color: 'var(--muted)', marginRight: 6 }}>#{index + 1}</span>
                         {String(row.content || '').replace(/\s+/g, ' ').slice(0, 88) || '（无题干）'}
                       </span>
-                      <span style={{ color: isQuestionMissing(row) ? 'var(--warning)' : 'var(--muted)', whiteSpace: 'nowrap' }}>
+                      <span style={{ color: isQuestionMissing(row) ? 'var(--warning)' : 'var(--muted)', whiteSpace: 'nowrap', alignSelf: 'center' }}>
                         {isQuestionMissing(row) ? '待分类' : '已分类'}
                       </span>
+                      <button
+                        type="button"
+                        onClick={(event) => { event.preventDefault(); event.stopPropagation(); if (!reclassifying) setEditCategoryTarget(row); }}
+                        disabled={reclassifying}
+                        title="手动校正这道题的科目/模块/章节/知识点"
+                        style={{ flex: 'none', alignSelf: 'center', padding: '2px 8px', borderRadius: 6, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--accent)', fontSize: 11, fontWeight: 600, cursor: reclassifying ? 'default' : 'pointer' }}
+                      >改</button>
                     </label>
                   ))}
                 </div>
@@ -909,6 +927,16 @@ export default function PracticeModule({ onStartPractice, onImport, onHistory, o
           </div>
         </div>
       )}
+
+      <QuestionFieldEditorDialog
+        open={Boolean(editCategoryTarget)}
+        mode="taxonomy"
+        question={editCategoryTarget}
+        subCategoryOptions={Object.entries(subCategoryNames).map(([value, label]) => ({ value, label }))}
+        chapterOptions={Array.from(new Set(questionRows.map((row) => String(row.chapter || '').trim()).filter(Boolean)))}
+        onSave={saveCategoryEdit}
+        onClose={() => setEditCategoryTarget(null)}
+      />
     </div>
   );
 }

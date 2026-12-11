@@ -21,13 +21,13 @@ export const ICONS = {
   maze: <><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8h8v4h-4v4h4"/></>, eye: <><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></>,
 };
 
-const GROUP_POOLS = { growth: ['first', 'book', 'chart', 'growth', 'hundred', 'compass', 'rocket', 'medal'], habit: ['days', 'clock', 'streak', 'leaf', 'flame', 'book', 'sparkles', 'compass'], accuracy: ['target', 'star', 'correct', 'speed', 'shield', 'gem', 'eye', 'sparkles'], mastery: ['crown', 'medal', 'shield', 'trophy', 'gem', 'rocket', 'maze', 'growth'], explore: ['ai', 'rocket', 'orbit', 'sparkles', 'compass', 'chart', 'gem', 'shield'] };
+const GROUP_POOLS = { growth: ['first', 'book', 'chart', 'growth', 'hundred', 'compass', 'rocket', 'medal'], habit: ['days', 'clock', 'streak', 'leaf', 'flame', 'book', 'sparkles', 'compass'], accuracy: ['target', 'star', 'correct', 'speed', 'shield', 'gem', 'eye', 'sparkles'], mastery: ['crown', 'medal', 'shield', 'trophy', 'gem', 'rocket', 'maze', 'growth'], explore: ['ai', 'rocket', 'orbit', 'sparkles', 'compass', 'chart', 'gem', 'shield'], english: ['book', 'star', 'check', 'target', 'medal', 'crown', 'gem', 'sparkles'] };
 const GENERIC_KEYS = new Set(['book', 'chart', 'days', 'clock', 'growth', 'trophy']);
 const DECORS = { flare: <><path d="M18.5 3.5v4"/><path d="M16.5 5.5h4"/></>, dot: <circle cx="18.5" cy="5.5" r="1.4"/>, ring: <circle cx="18.5" cy="5.5" r="2.1"/>, flag: <path d="M16.5 3.5h3v3l-3-1.2z"/>, wave: <path d="M16.5 6c.8-.8 1.6-.8 2.4 0s1.6.8 2.4 0"/>, gem: <path d="M18.5 3.8l1.7 1.7-1.7 1.7-1.7-1.7z"/>, tick: <polyline points="16.5 5.6 18 7.1 20.6 4.5"/>, arc: <path d="M16.3 7a3 3 0 013.9-3.9"/>, twin: <><circle cx="17.5" cy="5.2" r="1.2"/><circle cx="20.2" cy="7.8" r="1"/></> };
 const DECOR_KEYS = Object.keys(DECORS);
 const hashString = (value = '') => Array.from(value).reduce((sum, ch) => ((sum * 31) + ch.charCodeAt(0)) >>> 0, 7);
 
-export const ACH_GROUP_LABELS = { growth: '刷题里程', habit: '习惯养成', accuracy: '准确效率', mastery: '深度掌握', explore: '进阶探索' };
+export const ACH_GROUP_LABELS = { growth: '刷题里程', habit: '习惯养成', accuracy: '准确效率', mastery: '深度掌握', explore: '进阶探索', english: '英语词库' };
 export const ACH_TIER_STYLES = { bronze: { label: '青铜', color: '#b88449', bg: 'rgba(184,132,73,0.12)', border: 'rgba(184,132,73,0.2)' }, silver: { label: '白银', color: '#7f8a9d', bg: 'rgba(127,138,157,0.12)', border: 'rgba(127,138,157,0.2)' }, gold: { label: '黄金', color: '#c89b53', bg: 'rgba(200,155,83,0.12)', border: 'rgba(200,155,83,0.2)' }, master: { label: '大师', color: 'var(--accent)', bg: 'var(--accent-soft-bg)', border: 'var(--accent-border-soft)' } };
 
 export const getAchievementTierStyle = (tier) => ACH_TIER_STYLES[tier] || ACH_TIER_STYLES.bronze;

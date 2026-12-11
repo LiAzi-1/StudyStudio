@@ -1,0 +1,183 @@
+/* 移动端配对连接页：6 格配对码 + 连接动画 + 状态反馈（Ink & Emerald） */
+
+.m-pair {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  padding: 24px 22px 40px;
+  text-align: center;
+  gap: 18px;
+}
+
+.m-pair-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.m-pair-logo {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--m-on-accent);
+  box-shadow: 0 8px 24px var(--m-accent-glow);
+}
+
+.m-pair-title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+  letter-spacing: 0.5px;
+}
+
+.m-pair-sub {
+  font-size: 13px;
+  color: var(--m-muted);
+  margin: 0;
+  line-height: 1.6;
+  max-width: 320px;
+}
+
+/* 6 格配对码 */
+.m-paircode {
+  display: flex;
+  gap: 10px;
+  margin: 6px 0 2px;
+}
+
+.m-paircode-cell {
+  width: 46px;
+  height: 56px;
+  border-radius: 12px;
+  border: 1.5px solid var(--m-line);
+  background: var(--m-card);
+  color: var(--m-text);
+  font-size: 26px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+  caret-color: var(--m-accent);
+  transition: border-color 0.18s, background 0.18s, transform 0.1s;
+  -moz-appearance: textfield;
+}
+.m-paircode-cell::-webkit-outer-spin-button,
+.m-paircode-cell::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.m-paircode-cell:focus {
+  border-color: var(--m-accent);
+  background: var(--m-accent-soft);
+  transform: translateY(-1px);
+}
+.m-paircode.is-invalid .m-paircode-cell {
+  border-color: var(--m-red);
+  background: var(--m-danger-soft);
+  animation: m-pair-shake 0.35s;
+}
+.m-paircode.is-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.m-paircode.is-filled .m-paircode-cell {
+  border-color: var(--m-accent);
+}
+
+@keyframes m-pair-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+
+/* 状态指示 */
+.m-pair-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 13.5px;
+  color: var(--m-muted);
+}
+.m-pair-status.is-error { color: var(--m-red); }
+.m-pair-status.is-success { color: var(--m-accent); }
+
+/* 连接中旋转环 */
+.m-pair-spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2.5px solid var(--m-line);
+  border-top-color: var(--m-accent);
+  animation: m-pair-spin 0.7s linear infinite;
+}
+@keyframes m-pair-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 成功勾 */
+.m-pair-check {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--m-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--m-on-accent);
+  font-size: 14px;
+  font-weight: 800;
+  animation: m-pair-pop 0.3s ease;
+}
+@keyframes m-pair-pop {
+  0% { transform: scale(0); }
+  70% { transform: scale(1.2); }
+  100% { transform: scale(1); }
+}
+
+/* 地址输入 */
+.m-pair-base-row {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.m-pair-base-label {
+  font-size: 11.5px;
+  color: var(--m-muted);
+  text-align: left;
+}
+.m-pair-base {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1.5px solid var(--m-line);
+  background: var(--m-card);
+  color: var(--m-text);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.18s;
+}
+.m-pair-base:focus { border-color: var(--m-accent); }
+
+.m-pair-hint {
+  font-size: 11.5px;
+  color: var(--m-muted);
+  margin: 2px 0 0;
+  line-height: 1.6;
+  max-width: 320px;
+}

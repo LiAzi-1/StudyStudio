@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import RichQuestionContent from '../components/RichQuestionContent.jsx';
 import SubjectiveGrader from '../components/SubjectiveGrader.jsx';
 import QuestionAnswerPanel from '../components/QuestionAnswerPanel.jsx';
+import QuestionFieldEditorDialog from '../components/QuestionFieldEditorDialog.jsx';
 import { useDialog } from '../components/DialogProvider.jsx';
 import { getState } from '../store/examStore.js';
 import { hasQuestionAnswer, isAnswerSupplemented } from '../utils/questionAnswer.js';
@@ -90,6 +91,8 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
   const [timeElapsed, setTimeElapsed]   = useState(0);
   const [timeLeft, setTimeLeft]         = useState(null);
   const [questions, setQuestions]       = useState([]);
+  // 看题模式下人工校正识别错误（题干/选项/答案/解析）
+  const [editQuestionTarget, setEditQuestionTarget] = useState(null);
   const [paper, setPaper]               = useState(null);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [layoutMode, setLayoutMode]     = useState('split');
@@ -156,6 +159,41 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
   const handleQuestionUpdated = (updated) => {
     if (!updated?.id) return;
     setQuestions((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+  };
+
+  // 看题模式下的人工校正：只把真正改动的字段写回，AI 识别对的字段一律不动
+  const saveQuestionContent = async (payload) => {
+    const target = editQuestionTarget;
+    const api = window.openexam?.question;
+    if (!target?.id || !api) return false;
+    const normOptions = (options) => JSON.stringify(
+      (Array.isArray(options) ? options : []).map((opt) => ({ key: String(opt.key || '').toUpperCase(), content: String(opt.content || '') }))
+    );
+    const contentChanged = String(payload.content ?? '') !== String(target.content ?? '');
+    const optionsChanged = normOptions(payload.options) !== normOptions(target.options);
+    const answerChanged = String(payload.answer ?? '') !== String(target.answer ?? '');
+    const analysisChanged = String(payload.analysis ?? '') !== String(target.analysis ?? '');
+
+    let updated = target;
+    if (contentChanged || optionsChanged) {
+      const next = await api.updateContent({ id: target.id, content: payload.content, options: payload.options });
+      if (!next) return false;
+      updated = next;
+    }
+    if (answerChanged || analysisChanged) {
+      const withAnswer = await api.updateAnswer({
+        questionId: target.id,
+        answer: payload.answer,
+        analysis: payload.analysis,
+        answerSource: answerChanged ? 'user_edit' : (target.answer_source || 'ai_teacher'),
+        answerStatus: answerChanged
+          ? (String(payload.answer || '').trim() ? 'user_supplemented' : 'missing')
+          : (target.answer_status || undefined),
+      });
+      if (withAnswer) updated = withAnswer;
+    }
+    handleQuestionUpdated(updated?.id ? updated : { ...target, ...payload });
+    return true;
   };
 
   useEffect(() => {
@@ -673,6 +711,17 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
             </div>
           )}
 
+          {/* 看题时人工校正 AI 识别错误 */}
+          {isReviewMode && currentQuestion && (
+            <button
+              onClick={() => setEditQuestionTarget(currentQuestion)}
+              title="校正 AI 识别错误：题干 / 选项 / 答案 / 解析"
+              style={{ padding: '5px 12px', borderRadius: 16, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--text)', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+            >
+              编辑此题
+            </button>
+          )}
+
           {/* 看题页不交卷；想做题时一键切到练习模式 */}
           {isReviewMode ? (
             <button
@@ -995,6 +1044,14 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
           </div>
         </div>
       </div>
+
+      <QuestionFieldEditorDialog
+        open={Boolean(editQuestionTarget)}
+        mode="content"
+        question={editQuestionTarget}
+        onSave={saveQuestionContent}
+        onClose={() => setEditQuestionTarget(null)}
+      />
 
       <style dangerouslySetInnerHTML={{ __html: `
         @keyframes fadeIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }

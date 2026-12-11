@@ -4,8 +4,10 @@
  * 原来这段逻辑写在 AssistantPanel 组件里，合并成单会话后抽出来，
  * 新界面只负责渲染卡片和更新状态。所有写库调用仍走既有 IPC，不新增数据通路。
  *
- * ctx: { subjectId, subjects, toast, onNavigate, loadSubjects, settings, isConfigured }
+ * ctx: { subjectId, subjects, sessionId, sessionTitle, toast, onNavigate, loadSubjects, settings, isConfigured }
  */
+
+import { moduleLabelOf, normalizeModuleValue } from './subjectModules.js';
 
 async function importQuestions(action, ctx) {
   const subject = (ctx.subjects || []).find((item) => item.id === (action.subjectId || ctx.subjectId));
@@ -39,28 +41,111 @@ async function addSubject(action, ctx) {
   return `已创建科目「${subject.name}」并绑定到当前对话。接下来可以到「我的科目」上传教材，或直接把题目发给我。`;
 }
 
+/** 写入后回读分类：让用户当场看到「归到哪一章 / 未归类」，不用去树里翻 */
+async function noteClassLabels(ids = []) {
+  const lines = [];
+  for (const id of ids.slice(0, 8)) {
+    if (!id) continue;
+    try {
+      const row = await window.openexam.note.get(id);
+      const meta = row?.meta || {};
+      const no = Math.round(Number(meta.moduleNo) || 0);
+      const title = String(meta.module || '').trim();
+      lines.push(`《${row?.title || '未命名笔记'}》→ ${no > 0 ? `第 ${no} 章${title ? ` ${title}` : ''}` : '未归类'}`);
+    } catch {
+      // 回读失败不影响「笔记已写入」这个事实
+    }
+  }
+  return lines;
+}
+
+/**
+ * 应试笔记质量自检：整章笔记缺图 / 缺例题时不能静默通过。
+ * 只对「像整章笔记」的内容要求，单点小结不强行加题。
+ */
+function noteContentWarnings(note) {
+  const text = String(note?.content || '');
+  if (!text) return [];
+  const title = String(note?.title || '');
+  const looksLikeChapter = /第\s*\d+\s*章|模块\s*\d+|整章|章节/.test(title) || text.length >= 1200;
+  if (!looksLikeChapter) return [];
+  const warnings = [];
+  if (!/!\[[^\]]*\]\([^)]+\)/.test(text)) warnings.push('没有配图');
+  if (!/(?:例\s*\d+|例题|【例)/.test(text)) warnings.push('没有例题');
+  return warnings;
+}
+
 async function writeNotes(action, ctx) {
   const subjectId = action.subjectId || ctx.subjectId || null;
   const subject = (ctx.subjects || []).find((item) => item.id === subjectId);
+  const payload = (action.notes || []).map((note) => ({
+    title: note.title,
+    content: note.content,
+    tags: subject
+      ? [subject.name, note.kind === 'plan' ? '学习计划' : note.kind === 'daily' ? '每日学习' : note.kind === 'summary' ? '总结' : '学科笔记']
+      : ['AI 助教'],
+    sourceType: 'subject',
+    sourceId: subjectId || null,
+    sourceLabel: 'AI 助教',
+    subjectId,
+    // 章节分类跟着动作落库：模型给了 moduleNo/module 就带上，
+    // 主进程会校验模块号是否真实存在，不存在时按标题与正文自动匹配。
+    meta: {
+      kind: note.kind,
+      category: 'subject',
+      subject: subject?.name || '',
+      moduleNo: Number(note.moduleNo) > 0 ? Math.round(Number(note.moduleNo)) : null,
+      module: String(note.module || '').trim(),
+    },
+  }));
+
+  // 批量写入：单事务 + 按标题/内容去重，避免重试后产生重复笔记（DEF-022）
+  if (window.openexam?.note?.saveBatch) {
+    try {
+      const result = await window.openexam.note.saveBatch({
+        notes: payload,
+        subjectId,
+        dedupeKey: `ai_action_${ctx.sessionId || 'note'}`,
+      });
+      const classLines = await noteClassLabels(result.ids || []);
+      const classText = classLines.length ? `分类：${classLines.join('；')}` : '';
+      const quality = payload.flatMap((note) => noteContentWarnings(note)
+        .map((warning) => `《${note.title}》${warning}`));
+      const qualityText = quality.length
+        ? `自检：${quality.join('；')}。应试笔记建议补教材原图与例题，可以让我按教材重写补充。`
+        : '';
+      ctx.toast?.({
+        title: result.deduped ? '笔记已写入（已去重）' : '笔记已写入',
+        message: `本次写入 ${result.saved || 0} 篇${result.deduped ? `，跳过重复 ${result.deduped} 篇` : ''}${subject ? `（科目：${subject.name}）` : ''}${classText ? `\n${classText}` : ''}${qualityText ? `\n${qualityText}` : ''}`,
+        tone: quality.length ? 'warning' : 'success',
+      });
+      ctx.onNavigate?.('notes');
+      return `已写入笔记库 ${result.saved || 0} 篇${result.deduped ? `（跳过重复 ${result.deduped} 篇）` : ''}。${classText ? `\n${classText}` : ''}${classLines.some((line) => line.includes('未归类')) ? '\n有笔记没匹配到章节：告诉我归到第几章，我可以重新归类（只改分类、不改正文）。' : ''}${qualityText ? `\n${qualityText}` : ''}`;
+    } catch (error) {
+      // 不再逐篇尝试：整体回滚后由用户决定是否重试
+      throw new Error(`批量写入失败（已回滚，未产生重复笔记）：${error?.message || error}`);
+    }
+  }
+
   const saved = [];
-  for (const note of action.notes) {
-    const row = await window.openexam.note.save({
-      title: note.title,
-      content: note.content,
-      tags: subject
-        ? [subject.name, note.kind === 'plan' ? '学习计划' : note.kind === 'daily' ? '每日学习' : note.kind === 'summary' ? '总结' : '学科笔记']
-        : ['AI 助教'],
-      sourceType: 'subject',
-      sourceId: subjectId || null,
-      sourceLabel: 'AI 助教',
-      subjectId,
-      meta: { kind: note.kind, category: 'subject', subject: subject?.name || '' },
-    });
+  for (const note of payload) {
+    const row = await window.openexam.note.save(note);
     saved.push(row?.id || '');
   }
-  ctx.toast?.({ title: '笔记已写入', message: `共 ${saved.length} 篇${subject ? `（科目：${subject.name}）` : ''}`, tone: 'success' });
+  const classLines = await noteClassLabels(saved);
+  const classText = classLines.length ? `分类：${classLines.join('；')}` : '';
+  const quality = payload.flatMap((note) => noteContentWarnings(note)
+    .map((warning) => `《${note.title}》${warning}`));
+  const qualityText = quality.length
+    ? `自检：${quality.join('；')}。应试笔记建议补教材原图与例题，可以让我按教材重写补充。`
+    : '';
+  ctx.toast?.({
+    title: '笔记已写入',
+    message: `共 ${saved.length} 篇${subject ? `（科目：${subject.name}）` : ''}${classText ? `\n${classText}` : ''}${qualityText ? `\n${qualityText}` : ''}`,
+    tone: quality.length ? 'warning' : 'success',
+  });
   ctx.onNavigate?.('notes');
-  return `已写入笔记库 ${saved.length} 篇${subject ? `（科目：${subject.name}，同步后可在 Obsidian 仓库里看到）` : ''}。`;
+  return `已写入笔记库 ${saved.length} 篇${subject ? `（科目：${subject.name}，同步后可在 Obsidian 仓库里看到）` : ''}。${classText ? `\n${classText}` : ''}${qualityText ? `\n${qualityText}` : ''}`;
 }
 
 async function generateInventory(action, ctx) {
@@ -151,6 +236,46 @@ async function generateInventory(action, ctx) {
 /** 修改已有笔记：读原文、局部改写、写前快照、返回差异 */
 async function editNote(action, ctx) {
   const subjectId = action.subjectId || ctx.subjectId || '';
+  // 只改分类：不动正文，只重写笔记的章节归属（moduleNo / module）。
+  if (action.classifyOnly) {
+    if (!window.openexam?.note?.classify) throw new Error('当前版本不支持笔记分类');
+    const result = await window.openexam.note.classify({
+      noteId: action.noteId || '',
+      titleQuery: action.titleQuery || '',
+      subjectId,
+      moduleNo: action.moduleNo || 0,
+      module: action.module || '',
+    });
+    if (!result?.ok) {
+      throw new Error(result?.message || '笔记分类失败');
+    }
+    const note = result.note || {};
+    const label = result.moduleNo ? `第 ${result.moduleNo} 章 ${result.module}` : result.module;
+    ctx.onNavigate?.('notes');
+    ctx.toast?.({
+      title: '笔记已归类',
+      message: `《${note.title || '未命名笔记'}》→ ${label}`,
+      tone: 'success',
+    });
+    return {
+      summary: `已把笔记《${note.title || '未命名笔记'}》归到「${label}」（未改正文）。`,
+      extraMeta: {
+        actionDiff: {
+          type: 'note',
+          noteId: note.id || '',
+          noteTitle: note.title || '',
+          operation: 'classify',
+          operationLabel: '调整章节分类',
+          moduleNo: result.moduleNo || null,
+          module: result.module || '',
+          before: result.before || null,
+          wholeNote: false,
+        },
+        noteId: note.id || '',
+      },
+    };
+  }
+
   const result = await window.openexam.note.applyEdit({
     noteId: action.noteId || '',
     titleQuery: action.titleQuery || '',
@@ -209,6 +334,7 @@ async function textbookQuestions(action, ctx) {
   const result = await window.openexam.subject.generateQuestions({
     subjectId,
     settings: ctx.settings,
+    questionNo: action.questionNo || undefined,
     pages: action.pages || undefined,
     title: action.title || undefined,
     paperId: action.paperId || undefined,
@@ -227,6 +353,7 @@ async function textbookQuestions(action, ctx) {
   if (missing.length) {
     messages.push(`注意：${missing.slice(0, 6).join('、')}${missing.length > 6 ? ' 等页' : ''}未转出文字，相关题目可能缺失。`);
   }
+  if (result.truncationNote) messages.push(result.truncationNote);
   return messages.join('');
 }
 
@@ -261,10 +388,28 @@ async function subjectProfile(action, ctx) {
 }
 
 async function wrongQuestions(action, ctx) {
+  const subjectId = action.subjectId || ctx.subjectId || '';
+  const subject = (ctx.subjects || []).find((item) => item.id === subjectId) || null;
+  const sourceBase = [
+    'AI 添加',
+    subject?.name || '',
+    ctx.sessionTitle
+      ? `对话《${String(ctx.sessionTitle).slice(0, 30)}》`
+      : (ctx.sessionId ? `对话 ${String(ctx.sessionId).slice(0, 24)}` : ''),
+  ].filter(Boolean).join(' · ');
+  const actionCategory = String(action.questions?.[0]?.category || '').trim();
+  // 学科以当前对话绑定科目为准；没有绑定科目时只接受明确合法的分类，不猜
+  const category = subject?.categoryKey
+    || (subject ? `subject:${subject.id}` : (/^(math|english|politics|major)$/.test(actionCategory) || actionCategory.startsWith('subject:') ? actionCategory : ''));
   const saved = [];
   const failed = [];
-  for (const question of action.questions) {
+  let unclassified = 0;
+  for (const question of action.questions || []) {
     try {
+      // 没有绑定学科时无法校验模块，宁可归入未分类也不硬填
+      const subCategory = subject ? normalizeModuleValue(question.subCategory, subject) : '';
+      if (!subCategory) unclassified += 1;
+      const sourceLabel = [sourceBase, subCategory ? '' : '待分类'].filter(Boolean).join(' · ').slice(0, 120);
       const row = await window.openexam.db.saveCustomWrongQuestion({
         type: question.type,
         content: question.content,
@@ -273,8 +418,10 @@ async function wrongQuestions(action, ctx) {
         analysis: question.analysis,
         userAnswer: question.userAnswer,
         reason: question.reason,
+        category,
+        subCategory,
         sourceType: 'manual',
-        sourceLabel: 'AI 助教录入',
+        sourceLabel: sourceLabel || 'AI 添加',
       });
       saved.push(row?.id || '');
     } catch (error) {
@@ -283,9 +430,12 @@ async function wrongQuestions(action, ctx) {
   }
   if (!saved.length) throw new Error(failed[0] || '错题写入失败');
   ctx.onNavigate?.('wrong-book');
+  const unclassifiedNote = unclassified
+    ? `其中 ${unclassified} 道没判断出知识模块，已归入「未分类」，可在错题详情里补选。`
+    : '';
   return failed.length
-    ? `已加入错题本 ${saved.length} 道，另有 ${failed.length} 道没写进去（${failed[0]}）。`
-    : `已加入错题本，共 ${saved.length} 道。`;
+    ? `已加入错题本 ${saved.length} 道，另有 ${failed.length} 道没写进去（${failed[0]}）。${unclassifiedNote}`
+    : `已加入错题本，共 ${saved.length} 道。${unclassifiedNote}`;
 }
 
 async function planOps(action, ctx) {
@@ -413,8 +563,18 @@ async function buildActionPlan(action, ctx = {}) {
       plan.cost = ['本地写入，不调用模型'];
     } else if (action.type === 'add_wrong_questions') {
       const count = action.questions?.length || 0;
-      plan.target = `错题本｜${count} 道错题`;
-      plan.scope = [`新增 ${count} 道错题`, count ? `题型：${countQuestionsByType(action.questions)}` : ''].filter(Boolean);
+      const subject = findSubject(ctx, action.subjectId || ctx.subjectId);
+      const modules = [...new Set((action.questions || [])
+        .map((question) => (subject ? normalizeModuleValue(question.subCategory, subject) : ''))
+        .filter(Boolean)
+        .map((value) => moduleLabelOf(value)))];
+      plan.target = `错题本｜${subject?.name || '未绑定科目'}｜${count} 道错题`;
+      plan.scope = [
+        `新增 ${count} 道错题`,
+        count ? `题型：${countQuestionsByType(action.questions)}` : '',
+        subject ? `学科：${subject.name}` : '学科：未绑定，将归入未分类',
+        modules.length ? `知识模块：${modules.slice(0, 5).join('、')}` : '知识模块：未判断出，将归入未分类',
+      ].filter(Boolean);
       plan.write = ['错题本：新增错题记录'];
       plan.cost = ['本地写入，不调用模型'];
     } else if (action.type === 'adjust_plan') {
@@ -433,6 +593,10 @@ async function buildActionPlan(action, ctx = {}) {
       const notes = action.notes || [];
       plan.target = `科目：${subject?.name || '未绑定科目'}｜笔记库`;
       plan.scope = [`新建 ${notes.length} 篇笔记${notes.length ? `：${notes.map((note) => note.title).filter(Boolean).slice(0, 6).join('、')}` : ''}`];
+      notes.forEach((note) => {
+        const label = note?.moduleNo ? `第 ${note.moduleNo} 章 ${note.module || ''}`.trim() : (note?.module || '未指定章节（按标题自动匹配）');
+        plan.scope.push(`《${note?.title || '未命名笔记'}》分类：${label}`);
+      });
       notes.slice(0, 4).forEach((note) => {
         const content = String(note?.content || '').replace(/\s+/g, ' ').trim();
         const preview = content.slice(0, 140);
@@ -442,6 +606,14 @@ async function buildActionPlan(action, ctx = {}) {
       plan.write = ['笔记库：新建笔记（不会覆盖已有笔记）', '保存后同步到 Obsidian'];
       plan.cost = ['本地写入，不调用模型'];
       plan.warnings = ['只新建、不覆盖；要改已有笔记请用「修改笔记」'];
+    } else if (action.type === 'edit_note' && action.classifyOnly) {
+      const label = action.moduleNo
+        ? `第 ${action.moduleNo} 章${action.module ? ` ${action.module}` : ''}`
+        : (action.module || '未指定模块');
+      plan.target = `笔记：${action.titleQuery || action.noteId || '未指定'}`;
+      plan.scope = [`调整章节分类 → ${label}`, '只改分类，不改正文'];
+      plan.write = ['笔记库：更新笔记的 moduleNo / module'];
+      plan.cost = ['本地写入，不调用模型'];
     } else if (action.type === 'edit_note') {
       const subjectId = action.subjectId || ctx.subjectId || '';
       if (!window.openexam?.note?.planEdit) throw new Error('当前版本不支持笔记修改');
@@ -535,10 +707,11 @@ async function buildActionPlan(action, ctx = {}) {
       const to = action.pages?.to;
       plan.target = `科目：${subject?.name || '未指定'}｜资料来源：${action.materialIds?.length ? `指定补充资料（${action.materialIds.length} 份）` : '主教材优先，没有则补充资料'}`;
       plan.scope = [
+        action.questionNo ? `题号：${action.questionNo}（只扫该题所在页）` : '',
         from || to ? `页码范围：第 ${from || 1}–${to || '末'} 页` : '未指定页码：按整份资料识别',
         action.paperId ? `追加到已有试卷 ${action.paperId}` : `新建试卷《${action.title || '资料例题习题'}》`,
         '识别不出的页面会如实跳过，不会编题',
-      ];
+      ].filter(Boolean);
       plan.write = [action.paperId ? '题库：向已有试卷追加题目' : '题库：新建试卷并写入题目'];
       plan.cost = [
         from && to ? `预计扫描 ${Math.max(1, to - from + 1)} 页，逐页/分段识别` : '按资料长度分段识别',
@@ -561,15 +734,32 @@ async function buildActionPlan(action, ctx = {}) {
       plan.write = ['科目资料：学习基础 / 可用时间'];
       plan.cost = ['本地写入，不调用模型'];
     } else if (action.type === 'run_analysis_plugin') {
-      plan.target = `学科分析插件：${action.pluginId}`;
-      plan.scope = ['打开分析工作台', '模型只做结构化识别与讲解，数值由插件代码计算'];
+      plan.target = action.pluginId ? `学科分析插件：${action.pluginId}` : '统一 AI 工作台（自动判题）';
+      plan.scope = ['打开 AI 工作台', '模型只做结构化识别与讲解，数值由插件代码计算'];
       plan.write = [];
       plan.cost = ['识别会调用一次当前 AI 配置；计算在本地完成'];
+    } else if (action.type === 'english_cards') {
+      plan.target = `英语词库｜${action.deckName || '全部词库'}`;
+      plan.scope = [
+        action.op === 'list'
+          ? `查询 ${action.field || 'tag'} 含「${action.contains || ''}」的词条`
+          : `把 ${action.field || 'tag'} 含「${action.contains || ''}」的词条改为「${action.category}」`,
+      ];
+      plan.write = action.op === 'classify' ? ['英语学习插件词库：更新卡片分类'] : [];
+      plan.cost = ['本地写入，不调用模型'];
     } else if (action.type === 'add_subject') {
       plan.target = `新科目《${action.name}》`;
       plan.scope = ['创建科目', action.examDate ? `考试日期：${action.examDate}` : '未设置考试日期', '创建后绑定到当前对话'];
       plan.write = ['科目列表：新增一项'];
       plan.cost = ['本地写入，不调用模型'];
+    } else if (/^english_/.test(action.type)) {
+      const readOnly = action.type === 'english_query' || action.type === 'english_stats';
+      plan.target = action.targetDeck
+        ? `英语词库｜${action.targetDeck}`
+        : (action.deckName ? `英语词库｜${action.deckName}` : '英语词库');
+      plan.scope = [ENGLISH_ACTION_HINTS[action.type] || '英语词库操作'];
+      plan.write = readOnly ? [] : ['英语学习插件词库'];
+      plan.cost = [readOnly ? '只读查询，不写入' : '本地写入，不调用模型'];
     } else {
       plan.error = `暂不支持的动作：${action.type}`;
     }
@@ -592,10 +782,32 @@ async function applyAIAction(action, ctx = {}) {
     case 'update_subject_profile': return subjectProfile(action, ctx);
     case 'add_subject': return addSubject(action, ctx);
     case 'classify_questions': return classifyQuestions(action, ctx);
-    case 'run_analysis_plugin': return '已打开学科分析插件，请在分析工作台里核对结构与结果。';
-    default: throw new Error(`暂不支持的动作：${action.type}`);
+    case 'run_analysis_plugin': return '已打开 AI 工作台，正在自动判题并分析，请在分析工作台核对结构与结果。';
+    case 'english_cards': return englishCards(action);
+    default:
+      if (/^english_/.test(action.type) && window.openexam?.plugins?.executeAiAction) return englishCards(action);
+      throw new Error(`暂不支持的动作：${action.type}`);
   }
 }
+
+async function englishCards(action) {
+  const bridge = window.openexam?.plugins;
+  if (!bridge?.executeAiAction) throw new Error('英语学习插件未启用或未连接');
+  const res = await bridge.executeAiAction({ type: action.type, action });
+  const data = (res && res.data !== undefined) ? res.data : res;
+  if (data && data.ok === false) throw new Error(data.message || '插件动作执行失败');
+  return (data && data.message) || (typeof data === 'string' ? data : '已执行');
+}
+
+const ENGLISH_ACTION_HINTS = {
+  english_cards: '按条件批量改分类',
+  english_stats: '统计词库数量与分类分布',
+  english_query: '按条件筛选词条（只读）',
+  english_delete: '按条件删除词条（软删）',
+  english_star: '按条件星标 / 取消星标',
+  english_deck_create: '新建一个英语词库',
+  english_cards_move: '把匹配词条移动到目标词库',
+};
 
 const ACTION_LABELS = {
   import_questions: '写入题库',
@@ -608,7 +820,14 @@ const ACTION_LABELS = {
   update_subject_profile: '存档学习基础',
   add_subject: '创建科目',
   classify_questions: '按知识图谱分类',
-  run_analysis_plugin: '打开学科分析插件',
+  run_analysis_plugin: 'AI 自动判题并打开工作台',
+  english_cards: '调整英语词库分类',
+  english_stats: '英语词库统计',
+  english_query: '筛选英语词条',
+  english_delete: '删除英语词库词',
+  english_star: '星标英语词条',
+  english_deck_create: '新建英语词库',
+  english_cards_move: '移动词条到词库',
 };
 
 function describeAction(action) {
@@ -624,17 +843,29 @@ function describeAction(action) {
   } else if (action.type === 'write_notes') {
     detail = (action.notes || []).map((note) => note.title).filter(Boolean).join('、');
   } else if (action.type === 'edit_note') {
-    detail = [
-      action.titleQuery || '指定笔记',
-      NOTE_OPERATION_LABELS[action.operation] || '局部修改',
-      action.section || '',
-    ].filter(Boolean).join(' · ');
+    detail = action.classifyOnly
+      ? [
+        action.titleQuery || '指定笔记',
+        '调整章节分类',
+        action.moduleNo ? `归到第 ${action.moduleNo} 章` : (action.module || ''),
+      ].filter(Boolean).join(' · ')
+      : [
+        action.titleQuery || '指定笔记',
+        NOTE_OPERATION_LABELS[action.operation] || '局部修改',
+        action.section || '',
+      ].filter(Boolean).join(' · ');
   } else if (action.type === 'add_subject') {
     detail = action.name || '';
   } else if (action.type === 'import_textbook_questions') {
-    detail = action.title || (action.pages ? `第 ${action.pages} 页` : '资料例题习题');
+    detail = action.questionNo
+      ? `题号 ${action.questionNo}`
+      : (action.title || (action.pages ? `第 ${action.pages} 页` : '资料例题习题'));
   } else if (action.type === 'generate_inventory' || action.type === 'classify_questions') {
     detail = '需要几分钟';
+  } else if (action.type === 'english_cards') {
+    detail = `${action.op === 'list' ? '查询' : '改分类'} ${action.deckName || '全部词库'} · ${action.field || 'tag'} 含「${action.contains || ''}」`;
+  } else if (/^english_/.test(action.type)) {
+    detail = action.deckName || '全部词库';
   } else if (action.type === 'update_subject_profile') {
     detail = '学习基础 / 可用时间';
   }

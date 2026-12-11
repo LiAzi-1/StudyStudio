@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import katex from "katex";
-import { renderMathText } from "./RichQuestionContent.jsx";
+import { renderMathText, normalizeTexBackslashes, escapeTexSpecials } from "./RichQuestionContent.jsx";
 
 /**
  * 聊天 / 笔记预览里的公式渲染
@@ -39,8 +39,38 @@ export function MathText({ text, className = "" }) {
   );
 }
 
-export function MathBlock({ text }) {
-  // 这里拿到的是完整的块级公式（含 $$ / \[..\] 定界符）。
+/**
+ * 整段公式渲染：字段本身就是一条公式（没有 $ 定界符）时，整条交给 KaTeX，
+ * 避免「一半排成公式、一半露出 _{...}」的拼接效果。
+ * 带中文的说明句仍走 renderMathText，保持文字与行内公式混排。
+ */
+export function MathFormula({ text, className = "" }) {
+  const html = useMemo(() => {
+    const raw = String(text || "").trim();
+    if (!raw) return "";
+    if (/\$|\\\(|\\\[|[\u4e00-\u9fa5]/.test(raw)) return renderMathText(raw);
+    try {
+      return katex.renderToString(normalizeTexBackslashes(escapeTexSpecials(raw)), {
+        displayMode: false,
+        output: "htmlAndMathml",
+        throwOnError: true,
+        strict: "ignore",
+        trust: false,
+      });
+    } catch (_) {
+      return renderMathText(raw);
+    }
+  }, [text]);
+  if (!html) return null;
+  return (
+    <span
+      className={`math-text${className ? ` ${className}` : ""}`}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+export function MathBlock({ text }) {  // 这里拿到的是完整的块级公式（含 $$ / \[..\] 定界符）。
   // 不能走 renderMathText：它会把换行转成 <br/>，定界符和正文被拆进不同文本节点，
   // 多行公式就匹配不上、原样输出成 \[ ... \]。块级公式直接交给 KaTeX。
   const html = useMemo(() => {
@@ -49,7 +79,7 @@ export function MathBlock({ text }) {
     if (raw.startsWith("$$") && raw.endsWith("$$")) inner = raw.slice(2, -2);
     else if (raw.startsWith("\\[") && raw.endsWith("\\]")) inner = raw.slice(2, -2);
     try {
-      return katex.renderToString(inner.trim(), {
+      return katex.renderToString(normalizeTexBackslashes(inner.trim(), true), {
         displayMode: true,
         output: "htmlAndMathml",
         throwOnError: true,

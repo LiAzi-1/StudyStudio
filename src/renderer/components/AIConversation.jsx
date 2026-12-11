@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getAISettings, isAssistantConfigured } from '../store/aiSettings.js';
+import { getAISettings, getRoleSettings, getAIProvider, isAssistantConfigured } from '../store/aiSettings.js';
 import { useDialog } from '../components/DialogProvider.jsx';
 import AIMessageContent from '../components/AIMessageContent.jsx';
 import AIChatImportDialog from '../components/AIChatImportDialog.jsx';
@@ -26,10 +26,10 @@ const AUTOFILL_KEY = 'openexam_ai_autofill';
 const DRAFT_KEY = 'openexam_ai_draft_v1';
 
 const SUGGESTIONS = [
-  { label: '讲这道题', prompt: '请一步一步讲清楚这道题，指出我容易卡住的步骤' },
-  { label: '总结知识点', prompt: '只总结这类题涉及的知识点和通用解题方法，不要拓展、不要延伸阅读、不要写学习建议或鼓励语，结构清晰能直接存成笔记' },
-  { label: '收进错题本', prompt: '把这轮讲过的题收进错题本，标注我的错因' },
-  { label: '安排今天', prompt: '根据我现在的进度，帮我调整今天的学习任务' },
+  { key: 'explain', icon: 'spark', label: '讲这道题', desc: '一步步拆解思路和容易卡住的步骤', prompt: '请一步一步讲清楚这道题，指出我容易卡住的步骤' },
+  { key: 'points', icon: 'book', label: '总结知识点', desc: '整理成可直接存成笔记的清单', prompt: '只总结这类题涉及的知识点和通用解题方法，不要拓展、不要延伸阅读、不要写学习建议或鼓励语，结构清晰能直接存成笔记' },
+  { key: 'wrong', icon: 'target', label: '收进错题本', desc: '记录错因，方便以后针对性复习', prompt: '把这轮讲过的题收进错题本，标注我的错因' },
+  { key: 'plan', icon: 'calendar', label: '安排今天', desc: '按当前进度调整今天的学习任务', prompt: '根据我现在的进度，帮我调整今天的学习任务' },
 ];
 
 // 续写指令只随请求发给模型，不落库、不展示，避免污染对话记录
@@ -68,6 +68,46 @@ const BTN = (primary) => ({
   color: primary ? 'var(--ai-on-accent)' : 'var(--text)',
 });
 
+function Icon({ name, size = 14 }) {
+  const props = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.7,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+  };
+  const paths = {
+    plus: <path d="M12 5v14M5 12h14" />,
+    search: <><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.6-3.6" /></>,
+    close: <path d="M6 6l12 12M18 6L6 18" />,
+    menu: <path d="M4 7h16M4 12h16M4 17h16" />,
+    spark: <><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z" /><path d="M18.4 16.4l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z" /></>,
+    image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.4" /><path d="M21 16l-5-5-9 9" /></>,
+    phone: <><rect x="7" y="2.5" width="10" height="19" rx="2.4" /><path d="M11 18.5h2" /></>,
+    send: <path d="M4 12l16-8-6.2 8L20 20 4 12z" />,
+    stop: <rect x="7" y="7" width="10" height="10" rx="2" />,
+    copy: <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 012-2h9" /></>,
+    refresh: <><path d="M20 11a8 8 0 10-2.4 5.7" /><path d="M20 4v7h-7" /></>,
+    more: <><circle cx="5" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1.3" fill="currentColor" stroke="none" /></>,
+    pin: <><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3-1-6z" /><path d="M12 14v7" /></>,
+    edit: <path d="M4 20h4L19 9l-4-4L4 16v4z" />,
+    trash: <><path d="M4 7h16M9 7V4h6v3M7 7l1.2 13h7.6L17 7" /></>,
+    settings: <><circle cx="12" cy="12" r="2.8" /><path d="M19 12a7 7 0 00-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 00-2-1.2L14.2 3h-4.4l-.4 2.7a7 7 0 00-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 007 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-1a7 7 0 002 1.2l.4 2.7h4.4l.4-2.7a7 7 0 002-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z" /></>,
+    chevron: <path d="M6 9l6 6 6-6" />,
+    arrowDown: <path d="M12 5v14M6 13l6 6 6-6" />,
+    alert: <><circle cx="12" cy="12" r="9" /><path d="M12 7.5v5.5M12 16.4v.1" /></>,
+    book: <><path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5v-15z" /><path d="M4 20.5A2.5 2.5 0 016.5 18H20" /></>,
+    target: <><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></>,
+    calendar: <><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M8 3v4M16 3v4M3.5 10h17" /></>,
+    check: <path d="M5 12.5l4.5 4.5L19 7" />,
+  };
+  return <svg {...props}>{paths[name] || null}</svg>;
+}
+
 function Modal({ title, children, onClose, footer }) {
   return (
     <div style={{
@@ -86,7 +126,7 @@ function Modal({ title, children, onClose, footer }) {
   );
 }
 
-export default function AIConversation({ onNavigate, incomingSubjectId = '', onOpenSettings, onOpenAnalysis }) {
+export default function AIConversation({ onNavigate, incomingSubjectId = '', onOpenSettings, onOpenAnalysis, returnToken = 0 }) {
   const { toast, confirm, prompt } = useDialog();
   const [subjects, setSubjects] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -117,6 +157,14 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
   const [streamMode, setStreamMode] = useState('new');
   // 当前科目可用的学科分析插件（按科目匹配 + 已启用）；为空时完全不出现入口
   const [analysisPlugins, setAnalysisPlugins] = useState([]);
+  const [loadWarning, setLoadWarning] = useState('');
+  const [slowResponse, setSlowResponse] = useState(false);
+  // 抽屉 / 模型胶囊 / 消息更多菜单 / 失败重试 / 拖拽高亮（纯界面状态，不落库）
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [menuId, setMenuId] = useState('');
+  const [sendError, setSendError] = useState(null);
+  const [dragging, setDragging] = useState(false);
 
   const activeIdRef = useRef('');
   const loadingRef = useRef(false);
@@ -125,10 +173,13 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
   const listRef = useRef(null);
   const fileRef = useRef(null);
   const inputRef = useRef(null);
+  const searchRef = useRef(null);
   // 「问 AI」带入问题后聚焦输入框，让用户直接按 Enter 发送
   const focusInputRef = useRef(false);
   const planBuildingRef = useRef(new Set());
   const pendingRef = useRef(null);
+  // 上一次发送的完整参数：流式中断 / 空回答 / 请求失败时用于「重试」
+  const lastAttemptRef = useRef(null);
   const stickRef = useRef(true);
   const searchQueryRef = useRef('');
   // 「问 AI」带过来的题目所属科目：创建会话时直接写进 subject_id
@@ -148,7 +199,10 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     try {
       const list = await window.openexam?.subject?.list?.();
       setSubjects(Array.isArray(list) ? list : []);
-    } catch { setSubjects([]); }
+    } catch (error) {
+      // 失败保留上一次成功列表，不要把「加载失败」伪装成「没有科目」
+      setLoadWarning(`科目列表加载失败：${error?.message || error}`);
+    }
   }, []);
 
   const loadSessions = useCallback(async () => {
@@ -157,8 +211,8 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       const rows = Array.isArray(list) ? list : [];
       setSessions(rows);
       return rows;
-    } catch {
-      setSessions([]);
+    } catch (error) {
+      setLoadWarning(`会话列表加载失败：${error?.message || error}`);
       return [];
     }
   }, []);
@@ -168,8 +222,8 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     try {
       const rows = await window.openexam?.db?.getAIChatMessages?.(sessionId, 500);
       setMessages(Array.isArray(rows) ? rows.map(normalizeRow) : []);
-    } catch {
-      setMessages([]);
+    } catch (error) {
+      setLoadWarning(`消息加载失败：${error?.message || error}`);
     }
   }, []);
 
@@ -181,7 +235,9 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       try {
         const found = await window.openexam?.db?.searchAIChatSessions?.(keyword, 100);
         setSearchResults(Array.isArray(found) ? found : []);
-      } catch { setSearchResults([]); }
+      } catch (error) {
+        setLoadWarning(`搜索会话失败：${error?.message || error}`);
+      }
     }
     return rows;
   }, [loadSessions]);
@@ -198,8 +254,9 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       try {
         const found = await window.openexam?.db?.searchAIChatSessions?.(keyword, 100);
         if (!cancelled) setSearchResults(Array.isArray(found) ? found : []);
-      } catch {
-        if (!cancelled) setSearchResults([]);
+      } catch (error) {
+        // 搜索失败保留上一次结果，不显示成「没有结果」
+        if (!cancelled) setLoadWarning(`搜索会话失败：${error?.message || error}`);
       }
     }, 220);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -224,6 +281,8 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     }
     stickRef.current = true;
     setShowJump(false);
+    // 窄屏选中会话后自动收起抽屉，避免遮挡对话
+    if (typeof window !== 'undefined' && window.innerWidth <= 1120) setSidebarOpen(false);
   }, [loadMessages]);
 
   useEffect(() => {
@@ -313,7 +372,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       }
     })();
     return () => { cancelled = true; };
-  }, [loadSessions, loadSubjects, selectSession, toast]);
+  }, [loadSessions, loadSubjects, selectSession, toast, returnToken]);
 
   // 预填问题后把焦点交给输入框；等 React 把 value 写进 textarea 再聚焦
   useEffect(() => {
@@ -330,6 +389,16 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
   useEffect(() => { loadingRef.current = loading; }, [loading]);
   useEffect(() => { streamTextRef.current = streamText; }, [streamText]);
+
+  // 30 秒内没有首个增量时提示「仍在等待，可停止」，避免用户以为卡死
+  useEffect(() => {
+    if (!loading) {
+      setSlowResponse(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setSlowResponse(true), 30000);
+    return () => clearTimeout(timer);
+  }, [loading]);
 
   // 只有用户本来就贴着底部时才自动跟随，否则不打断向上翻阅
   useEffect(() => {
@@ -473,6 +542,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       requestIdRef.current = '';
       pendingRef.current = null;
       setStreamMode('new');
+      setSendError({ title: 'AI 请求失败', message: payload.error || '未知错误' });
       toast({ title: 'AI 请求失败', message: payload.error || '未知错误', tone: 'danger' });
       return;
     }
@@ -485,7 +555,14 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     requestIdRef.current = '';
     pendingRef.current = null;
     setStreamMode('new');
-    if (!sessionId || !text) { setStreamText(''); streamTextRef.current = ''; return; }
+    if (!sessionId || !text) {
+      setStreamText('');
+      streamTextRef.current = '';
+      if (sessionId) {
+        setSendError({ title: '模型没有返回内容', message: '这次回答是空的，可以重试一次，或到设置里换一个模型。' });
+      }
+      return;
+    }
     const meta = {
       citations: payload.citations || [],
       action: payload.action || null,
@@ -520,8 +597,24 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     return () => off?.();
   }, [handleEvent]);
 
+  /**
+   * 分析窗口在另一块窗口里往同一会话写消息时，这里要跟上：
+   * 只重拉当前会话的消息，不动输入框和滚动位置之外的任何状态。
+   */
+  useEffect(() => {
+    const off = window.openexam?.aiChat?.onSessionTouched?.((payload) => {
+      const touched = String(payload?.sessionId || '').trim();
+      if (!touched || touched !== activeIdRef.current) return;
+      if (loadingRef.current || streamTextRef.current) return;
+      loadMessages(touched).catch(() => {});
+    });
+    return () => off?.();
+  }, [loadMessages]);
+
   /** 统一发起一次生成；replyTo 指向这条回答所属的用户消息 */
   const startGeneration = useCallback(async ({ history, replyTo, sessionId, sendImages = [], prefix = '', mode = 'new' }) => {
+    lastAttemptRef.current = { history, replyTo, sessionId, sendImages, prefix, mode };
+    setSendError(null);
     const requestId = `aichat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     requestIdRef.current = requestId;
     pendingRef.current = { sessionId, replyTo: replyTo || '', prefix: prefix || '' };
@@ -534,24 +627,33 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     // 会话已有绑定科目时以会话为准：插件注入、题库回写都依赖这个 id，
     // 否则打开历史会话但没有重新选科目时，模型看不到学科分析插件。
     const sessionSubjectId = sessions.find((item) => item.id === sessionId)?.subject_id || subjectId || null;
-    const res = await window.openexam.aiChat.chatStreamStart({
-      requestId,
-      sessionId,
-      settings: getAISettings(),
-      messages: history,
-      images: sendImages.map(({ base64, mimeType }) => ({ base64, mimeType })),
-      subjectId: sessionSubjectId,
-      questionContext: pinnedContext || null,
-    });
+    let res = null;
+    try {
+      res = await window.openexam.aiChat.chatStreamStart({
+        requestId,
+        sessionId,
+        settings: getAISettings(),
+        messages: history,
+        images: sendImages.map(({ base64, mimeType }) => ({ base64, mimeType })),
+        subjectId: sessionSubjectId,
+        questionContext: pinnedContext || null,
+      });
+    } catch (error) {
+      res = { success: false, error: error?.message || String(error) };
+    }
     if (!res?.success) {
       setLoading(false);
       loadingRef.current = false;
       setStreamMode('new');
       requestIdRef.current = '';
       pendingRef.current = null;
+      setSendError({ title: '发送失败', message: res?.error || '未知错误' });
       toast({ title: '发送失败', message: res?.error || '未知错误', tone: 'danger' });
+      await refreshList();
+      return false;
     }
     await refreshList();
+    return true;
   }, [pinnedContext, refreshList, sessions, subjectId, toast]);
 
   const ensureSession = useCallback(async (firstText) => {
@@ -598,13 +700,60 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       || subjectId
       || pinnedContext?.subjectId
       || '';
-    onOpenAnalysis(pluginIdentifier, {
+    const opened = await onOpenAnalysis(pluginIdentifier, {
       ...seedBase,
       sessionId,
       subjectId: sessionSubjectId,
       questionId: String(question?.questionId || ''),
     });
+    if (opened?.mode === 'window') {
+      toast({
+        title: '分析窗口已打开',
+        message: '电路图、分步化简和计算步骤在新窗口里，可拖动 / 缩放 / 最小化；这个窗口留着答疑，两边对话互通。',
+        tone: 'success',
+        duration: 5200,
+      });
+    }
   }, [activeId, ensureSession, onOpenAnalysis, pinnedContext, sessions, subjectId, toast]);
+
+  // 题目自带插图是 openexam-asset:// 引用，分析插件只接受 {base64, mimeType}。
+  // 合并「输入区暂存的图」「题目上下文里的图」「本条消息已落盘的图」三类，按内容去重后转成 base64。
+  // 注意：聊天框上传的图发送后 base64 清空、只留磁盘路径，所以必须能从 extraImages 读回，
+  // 否则点「打开 AI 工作台」时图片丢失（历史 bug）。
+  const resolveContextImages = useCallback(async (extraImages = []) => {
+    const list = [];
+    const seen = new Set();
+    const add = (image) => {
+      if (!image?.base64) return;
+      const key = `${image.base64.length}:${image.base64.slice(0, 48)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (list.length < MAX_ASSISTANT_IMAGES) {
+        list.push({ base64: image.base64, mimeType: image.mimeType || 'image/png' });
+      }
+    };
+    (Array.isArray(images) ? images : []).forEach(add);
+    const urls = Array.isArray(pinnedContext?.imageUrls) ? pinnedContext.imageUrls : [];
+    for (const url of urls) {
+      try {
+        const res = await window.openexam?.assets?.toBase64?.(url);
+        if (res?.success && res.base64) add({ base64: res.base64, mimeType: res.mimeType });
+      } catch { /* 单张图失败不影响其他图 */ }
+    }
+    // 历史消息里已落盘的图片（聊天框直接上传、发送后已从输入区清空的那些）
+    for (const image of (Array.isArray(extraImages) ? extraImages : [])) {
+      if (!image) continue;
+      if (image.base64) { add({ base64: image.base64, mimeType: image.mimeType }); continue; }
+      const target = image.path || image.url;
+      if (!target) continue;
+      try {
+        const res = await window.openexam?.aiChat?.readImage?.(target);
+        const match = res?.success ? /^data:([^;]+);base64,(.*)$/.exec(String(res.dataUrl || '')) : null;
+        if (match) add({ base64: match[2], mimeType: match[1] });
+      } catch { /* 单张图失败不影响其他图 */ }
+    }
+    return list;
+  }, [images, pinnedContext]);
 
   const addImages = useCallback(async (files) => {
     const incoming = Array.from(files || []).slice(0, MAX_ASSISTANT_IMAGES);
@@ -651,14 +800,27 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       return;
     }
 
-    const sessionId = await ensureSession(text);
+    let sessionId = '';
+    try {
+      sessionId = await ensureSession(text);
+    } catch (error) {
+      toast({ title: '创建会话失败', message: error?.message || String(error), tone: 'danger' });
+      return;
+    }
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     let storedImages = [];
     if (attached.length) {
       try {
         const saved = await window.openexam.aiChat.saveMessageImages({ sessionId, messageId, images: attached });
         storedImages = saved?.images || [];
-      } catch { /* 图片落盘失败不影响本轮提问 */ }
+      } catch (error) {
+        // 图片落盘失败不阻断文字提问，但必须让用户知道这一轮实际只发了文字
+        toast({
+          title: '图片未保存',
+          message: `图片未保存，本轮仅发送文字：${error?.message || error}`,
+          tone: 'warning',
+        });
+      }
     }
 
     try {
@@ -676,15 +838,28 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     }
 
     if (pinnedContext) {
-      await window.openexam.aiChat.setSessionContext({ sessionId, context: pinnedContext });
-      // 上下文已写进会话，清掉全局临时值，避免下一次新会话串题
-      localStorage.removeItem(QUESTION_CONTEXT_KEY);
+      try {
+        await window.openexam.aiChat.setSessionContext({ sessionId, context: pinnedContext });
+        // 上下文已写进会话，清掉全局临时值，避免下一次新会话串题
+        localStorage.removeItem(QUESTION_CONTEXT_KEY);
+      } catch (error) {
+        toast({
+          title: '题目上下文未写入',
+          message: `本轮回答可能缺少题目信息，可重试：${error?.message || error}`,
+          tone: 'warning',
+        });
+      }
     }
 
     const history = [...buildHistory(null), { role: 'user', content: text }];
     setInput('');
     setImages([]);
-    await startGeneration({ history, replyTo: messageId, sessionId, sendImages: attached });
+    const started = await startGeneration({ history, replyTo: messageId, sessionId, sendImages: attached });
+    if (started === false) {
+      // 生成没起来：恢复草稿与图片，用户不用重新输入
+      setInput(text);
+      setImages(attached);
+    }
   }, [buildHistory, ensureSession, images, input, pinnedContext, startGeneration, toast]);
 
   /** 重新生成：用这条用户消息之前的上下文再来一次，结果作为新版本追加 */
@@ -854,6 +1029,41 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     }
   }, [activeId, toast]);
 
+  /** 失败 / 空回答 / 中途断开后，按上一次完整参数重试 */
+  const retryLast = useCallback(() => {
+    if (loadingRef.current || !lastAttemptRef.current) return;
+    startGeneration(lastAttemptRef.current);
+  }, [startGeneration]);
+
+  // 点空白处关闭模型胶囊与消息更多菜单
+  useEffect(() => {
+    if (!modelOpen && !menuId) return undefined;
+    const close = () => { setModelOpen(false); setMenuId(''); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [modelOpen, menuId]);
+
+  // 快捷键：Ctrl/Cmd+K 新对话、Ctrl/Cmd+F 打开并聚焦会话搜索
+  useEffect(() => {
+    const onKey = (event) => {
+      const meta = event.metaKey || event.ctrlKey;
+      if (!meta) return;
+      const key = event.key.toLowerCase();
+      if (key === 'k') {
+        event.preventDefault();
+        newSession();
+        return;
+      }
+      if (key === 'f') {
+        event.preventDefault();
+        setSidebarOpen(true);
+        requestAnimationFrame(() => searchRef.current?.focus?.());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [newSession]);
+
   const effectiveSubjectId = useMemo(
     () => sessions.find((item) => item.id === activeId)?.subject_id || subjectId || '',
     [sessions, activeId, subjectId],
@@ -867,20 +1077,43 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       return () => { alive = false; };
     }
     window.openexam.plugins.forSubject(effectiveSubjectId)
-      .then((res) => { if (alive) setAnalysisPlugins(res?.success ? (res.plugins || []) : []); })
+      .then((res) => {
+        if (!alive) return;
+        const list = res?.success ? (res.plugins || []) : [];
+        // 按 entry.modes 过滤：只有声明 workbench 入口的插件才出现在「分析本题」
+        const workbench = list.filter((plugin) => {
+          const modes = Array.isArray(plugin.entry?.modes)
+            ? plugin.entry.modes
+            : [plugin.kind === 'practice' ? 'tab' : 'workbench'];
+          return modes.includes('workbench');
+        });
+        // 按 priority（其次名称）排序，与后端提示词排序口径一致
+        workbench.sort((a, b) => {
+          const pa = Number(a?.match?.priority) || 0;
+          const pb = Number(b?.match?.priority) || 0;
+          if (pb !== pa) return pb - pa;
+          return String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''), 'zh');
+        });
+        setAnalysisPlugins(workbench);
+      })
       .catch(() => { if (alive) setAnalysisPlugins([]); });
     return () => { alive = false; };
   }, [effectiveSubjectId]);
 
-  const actionCtx = useMemo(() => ({
-    subjectId: sessions.find((item) => item.id === activeId)?.subject_id || subjectId,
-    subjects,
-    toast,
-    onNavigate,
-    loadSubjects,
-    settings: getAISettings(),
-    isConfigured: assistantConfigured,
-  }), [sessions, activeId, subjectId, subjects, toast, onNavigate, loadSubjects, assistantConfigured]);
+  const actionCtx = useMemo(() => {
+    const activeSession = sessions.find((item) => item.id === activeId) || null;
+    return {
+      subjectId: activeSession?.subject_id || subjectId,
+      sessionId: activeId || '',
+      sessionTitle: activeSession?.title || '',
+      subjects,
+      toast,
+      onNavigate,
+      loadSubjects,
+      settings: getAISettings(),
+      isConfigured: assistantConfigured,
+    };
+  }, [sessions, activeId, subjectId, subjects, toast, onNavigate, loadSubjects, assistantConfigured]);
 
   // 计划只读生成：不写库、不调用模型；用户确认后才真正执行
   useEffect(() => {
@@ -1041,129 +1274,260 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
   const searching = Boolean(searchQuery.trim());
   const visibleSessions = searchResults ?? sessions;
 
+  const modelInfo = useMemo(() => {
+    const roles = [
+      { id: 'assistant', name: '助教' },
+      { id: 'teacher', name: '老师' },
+      { id: 'vision', name: '识图' },
+    ].map((role) => {
+      const settings = getRoleSettings(role.id);
+      const provider = getAIProvider(settings.aiProvider);
+      return {
+        ...role,
+        providerName: provider?.name || settings.aiProvider || '未配置',
+        model: settings.model || '未选择',
+        ready: Boolean(settings.aiProvider && settings.model && settings.apiKey),
+      };
+    });
+    return { roles, primary: roles.find((item) => item.ready) || roles[0] };
+  }, [assistantConfigured]);
+
+  // 会话按「置顶 / 今天 / 本周 / 更早」分组，搜索时直接平铺
+  const sessionGroups = useMemo(() => {
+    if (searching) return [{ key: 'search', label: '', items: visibleSessions }];
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const weekStart = startOfToday - 6 * 86400000;
+    const buckets = {
+      pinned: { key: 'pinned', label: '置顶', items: [] },
+      today: { key: 'today', label: '今天', items: [] },
+      week: { key: 'week', label: '本周', items: [] },
+      older: { key: 'older', label: '更早', items: [] },
+    };
+    for (const session of visibleSessions) {
+      if (session.pinned_at) { buckets.pinned.items.push(session); continue; }
+      const time = Date.parse(session.last_message_at || session.updated_at || session.created_at || '') || 0;
+      if (time >= startOfToday) buckets.today.items.push(session);
+      else if (time >= weekStart) buckets.week.items.push(session);
+      else buckets.older.items.push(session);
+    }
+    return Object.values(buckets).filter((bucket) => bucket.items.length);
+  }, [visibleSessions, searching]);
+
   return (
-    <section style={{ display: 'flex', gap: 0, height: '100%', minHeight: 0, borderTop: '1px solid var(--line)' }}>
+    <section className="ai-chat-shell">
+      {sidebarOpen ? (
+        <div className="ai-drawer-scrim" onClick={() => setSidebarOpen(false)} aria-hidden="true" />
+      ) : null}
       {/* 会话列表 */}
-      <aside style={{ width: 224, flexShrink: 0, borderRight: '1px solid var(--line)', background: 'var(--surface)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <button type="button" onClick={newSession} style={{ ...BTN(true), width: '100%' }}>＋ 新对话</button>
-          <input
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder="搜索标题或消息内容"
-            style={{ width: '100%', padding: '6px 8px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-soft)', color: 'var(--text)', fontSize: 12, boxSizing: 'border-box' }}
-          />
-          <button type="button" onClick={() => setImportOpen(true)} style={{ ...BTN(false), width: '100%' }}>导入外部对话</button>
+      <aside className={`ai-sidebar${sidebarOpen ? ' is-open' : ''}`}>
+        <div className="ai-sidebar-head">
+          <div className="ai-brand">
+            <span className="ai-brand-mark"><Icon name="spark" size={17} /></span>
+            <span className="ai-brand-text">
+              <strong>AI 助教</strong>
+              <span>答疑 · 录题 · 笔记</span>
+            </span>
+            <button type="button" className="ai-icon-btn ai-sidebar-close" onClick={() => setSidebarOpen(false)} title="收起会话列表">
+              <Icon name="close" size={15} />
+            </button>
+          </div>
+          <button type="button" className="ai-new-btn" onClick={newSession}>
+            <Icon name="plus" size={14} />
+            新对话
+          </button>
+          <div className="ai-search">
+            <Icon name="search" size={13} />
+            <input
+              ref={searchRef}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="搜索标题或消息内容"
+            />
+          </div>
           <select
+            className="ai-subject-select"
             value={subjectId}
             onChange={(event) => setSubjectId(event.target.value)}
-            style={{ width: '100%', padding: '6px 8px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--text)', fontSize: 12 }}
             title="新建会话时绑定的科目"
           >
             <option value="">不绑定科目</option>
             {subjects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
-        </div>
-        <div style={{ flex: 1, overflow: 'auto', padding: '0 8px 8px' }}>
-          {visibleSessions.map((session) => (
-            <div
-              key={session.id}
-              onClick={() => selectSession(session.id, visibleSessions)}
-              style={{
-                padding: '8px 10px', borderRadius: 8, cursor: 'pointer', marginBottom: 4,
-                background: session.id === activeId ? 'var(--accent-soft-bg)' : 'transparent',
+          <div className="ai-sidebar-row">
+            <button type="button" className="ai-ghost-btn" onClick={() => setImportOpen(true)}>
+              <Icon name="book" size={12} />
+              导入对话
+            </button>
+            <button
+              type="button"
+              className="ai-ghost-btn"
+              onClick={async () => {
+                await refreshList();
+                toast({ message: '已刷新会话列表', tone: 'success' });
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ flex: 1, fontSize: 12, fontWeight: session.id === activeId ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {session.title || '新会话'}
-                </span>
-                <button
-                  type="button"
-                  title={session.pinned_at ? '取消置顶' : '置顶'}
-                  onClick={(event) => { event.stopPropagation(); togglePin(session); }}
-                  style={{ border: 'none', background: 'transparent', color: session.pinned_at ? 'var(--accent)' : 'var(--muted)', cursor: 'pointer', fontSize: 11, padding: 0 }}
-                >{session.pinned_at ? '★' : '☆'}</button>
-                <button type="button" title="重命名" onClick={(event) => { event.stopPropagation(); renameSession(session); }} style={{ border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', fontSize: 11 }}>✎</button>
-                <button type="button" title="删除" onClick={(event) => { event.stopPropagation(); deleteSession(session); }} style={{ border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', fontSize: 12 }}>×</button>
-              </div>
-              <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 2 }}>
-                {session.subject_id ? `${subjects.find((item) => item.id === session.subject_id)?.name || '已绑定科目'} · ` : ''}
-                {session.source === 'imported' ? '导入 · ' : ''}
-                {session.message_count ? `${session.message_count} 条消息` : '还没有消息'}
-                {session.pinned_at ? ' · 已置顶' : ''}
-              </div>
-              {searching && session.match_snippet ? (
-                <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 3, lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                  {session.match_snippet}
+              <Icon name="refresh" size={12} />
+              刷新列表
+            </button>
+          </div>
+        </div>
+        <div className="ai-session-scroll">
+          {sessionGroups.map((bucket) => (
+            <div className="ai-session-group" key={bucket.key}>
+              {bucket.label ? <div className="ai-session-group-title">{bucket.label}</div> : null}
+              {bucket.items.map((session) => (
+                <div
+                  key={session.id}
+                  className={`ai-session${session.id === activeId ? ' is-active' : ''}`}
+                  onClick={() => selectSession(session.id, visibleSessions)}
+                >
+                  <div className="ai-session-top">
+                    {session.pinned_at ? <span className="ai-session-pin"><Icon name="pin" size={10} /></span> : null}
+                    <span className="ai-session-title">{session.title || '新会话'}</span>
+                    <span className="ai-session-actions">
+                      <button
+                        type="button"
+                        className="ai-session-btn"
+                        title={session.pinned_at ? '取消置顶' : '置顶'}
+                        onClick={(event) => { event.stopPropagation(); togglePin(session); }}
+                      >
+                        <Icon name="pin" size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="ai-session-btn"
+                        title="重命名"
+                        onClick={(event) => { event.stopPropagation(); renameSession(session); }}
+                      >
+                        <Icon name="edit" size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="ai-session-btn is-danger"
+                        title="删除"
+                        onClick={(event) => { event.stopPropagation(); deleteSession(session); }}
+                      >
+                        <Icon name="trash" size={11} />
+                      </button>
+                    </span>
+                  </div>
+                  <div className="ai-session-meta">
+                    {session.subject_id ? `${subjects.find((item) => item.id === session.subject_id)?.name || '已绑定科目'} · ` : ''}
+                    {session.source === 'imported' ? '导入 · ' : ''}
+                    {session.message_count ? `${session.message_count} 条消息` : '还没有消息'}
+                  </div>
+                  {searching && session.match_snippet ? (
+                    <div className="ai-session-snippet">{session.match_snippet}</div>
+                  ) : null}
                 </div>
-              ) : null}
+              ))}
             </div>
           ))}
           {!visibleSessions.length ? (
-            <div style={{ fontSize: 11, color: 'var(--muted)', padding: 10 }}>
+            <div className="ai-session-empty">
               {searching ? '没有匹配的会话，换个关键词试试。' : '还没有会话，直接提问就会创建。'}
             </div>
           ) : null}
         </div>
-        <div style={{ padding: 10, borderTop: '1px solid var(--line)', fontSize: 10, color: 'var(--muted)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="ai-sidebar-foot">
           <span>图片按会话保存{imageStats?.count ? `：当前 ${imageStats.count} 张` : ''}</span>
-          <button type="button" onClick={cleanupImages} style={{ ...BTN(false), padding: '5px 8px', fontSize: 11 }}>清理旧图片</button>
+          <button type="button" onClick={cleanupImages}>清理</button>
         </div>
       </aside>
 
       {/* 主对话区 */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
-        <header style={{ padding: '14px 20px 10px', borderBottom: '1px solid var(--line)', background: 'var(--surface)' }}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 15 }}>AI 助教</strong>
-            <span style={{ fontSize: 11, color: 'var(--muted)' }}>答疑讲解 · 帮你做事</span>
-            <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--muted)' }}>
-              {activeSession?.subject_id ? `科目：${subjects.find((item) => item.id === activeSession.subject_id)?.name || '已绑定'}` : ''}
-            </span>
+      <div className="ai-main">
+        <header className="ai-main-head">
+          <div className="ai-head-left">
+            <button type="button" className="ai-icon-btn ai-drawer-btn" onClick={() => setSidebarOpen(true)} title="会话列表">
+              <Icon name="menu" size={16} />
+            </button>
+            <div className="ai-head-titles">
+              <div className="ai-head-title">{activeSession?.title || '新对话'}</div>
+              <div className="ai-head-sub">
+                {activeSession?.subject_id
+                  ? `${subjects.find((item) => item.id === activeSession.subject_id)?.name || '已绑定科目'} · ${activeSession?.message_count || 0} 条消息`
+                  : '答疑讲解 · 帮你做事'}
+              </div>
+            </div>
           </div>
-          {!assistantConfigured ? (
-            <div style={{
-              marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-              padding: '9px 12px', borderRadius: 9, border: '1px solid var(--warning-border)',
-              background: 'var(--warning-soft)', fontSize: 11.5, lineHeight: 1.6,
-            }}>
-              <span style={{ flex: 1, minWidth: 220 }}>
-                AI 还没配置，讲题、录题和写笔记都用不了。先配置一个「老师」或「识图」角色即可。
-              </span>
-              <button type="button" onClick={() => onOpenSettings?.()} style={{ ...BTN(true), padding: '5px 11px' }}>
-                去配置 AI
+          <div className="ai-head-actions">
+            <div className="ai-model-wrap">
+              <button
+                type="button"
+                className="ai-model-pill"
+                onClick={() => setModelOpen((prev) => !prev)}
+                onMouseDown={(event) => event.stopPropagation()}
+                title="查看当前使用的模型"
+              >
+                <span className={`ai-model-dot${assistantConfigured ? '' : ' is-off'}`} />
+                <span className="ai-model-name">{modelInfo.primary.ready ? `${modelInfo.primary.providerName} · ${modelInfo.primary.model}` : '未配置模型'}</span>
+                <Icon name="chevron" size={11} />
               </button>
+              {modelOpen ? (
+                <div className="ai-model-pop" onMouseDown={(event) => event.stopPropagation()}>
+                  <div className="ai-model-pop-title">当前模型</div>
+                  {modelInfo.roles.map((role) => (
+                    <div className="ai-model-row" key={role.id}>
+                      <label>{role.name}</label>
+                      <span>{role.ready ? `${role.providerName} · ${role.model}` : '未配置'}</span>
+                    </div>
+                  ))}
+                  <button type="button" onClick={() => { setModelOpen(false); onOpenSettings?.(); }}>
+                    打开 AI 模型设置
+                  </button>
+                </div>
+              ) : null}
             </div>
-          ) : null}
-          {pinnedContext ? (
-            <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 8, background: 'var(--surface-soft)', border: '1px solid var(--line)' }}>
-              <span style={{ fontSize: 11, color: 'var(--accent)', whiteSpace: 'nowrap' }}>当前题目</span>
-              <span style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {pinnedContext.paperTitle || ''} · 第{pinnedContext.index || '?'}题 · {String(pinnedContext.content || '').slice(0, 40)}
-              </span>
-              <button type="button" onClick={() => setPinnedContext(null)} style={{ marginLeft: 'auto', border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', fontSize: 12 }}>解除</button>
-            </div>
-          ) : null}
+            <button type="button" className="ai-icon-btn" onClick={() => onOpenSettings?.()} title="AI 设置">
+              <Icon name="settings" size={15} />
+            </button>
+          </div>
         </header>
 
-        <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
-        <div
-          ref={listRef}
-          onScroll={handleListScroll}
-          style={{ flex: 1, overflow: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}
-        >
+        {!assistantConfigured ? (
+          <div className="ai-head-warn">
+            <span>AI 还没配置，讲题、录题和写笔记都用不了。先配置一个「老师」或「识图」角色即可。</span>
+            <button type="button" className="ai-btn is-primary" onClick={() => onOpenSettings?.()}>
+              去配置 AI
+            </button>
+          </div>
+        ) : null}
+
+        {pinnedContext ? (
+          <div className="ai-context-bar">
+            <span className="ai-context-tag">当前题目</span>
+            <span className="ai-context-text">
+              {pinnedContext.paperTitle || ''} · 第{pinnedContext.index || '?'}题 · {String(pinnedContext.content || '').slice(0, 40)}
+            </span>
+            <button type="button" onClick={() => setPinnedContext(null)}>解除</button>
+          </div>
+        ) : null}
+
+        <div className="ai-scroll-wrap">
+          <div className="ai-messages" ref={listRef} onScroll={handleListScroll}>
+            <div className="ai-messages-inner">
           {!messages.length && !streamText ? (
-            <div style={{ margin: 'auto 0', maxWidth: 520 }}>
-              <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.9 }}>
-                把题目拍照或直接输入，我可以讲题；需要时也能帮你录题库、记错题、写笔记、调计划 —— 动作会先给你确认。
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 14 }}>
+            <div className="ai-empty">
+              <div className="ai-empty-mark"><Icon name="spark" size={26} /></div>
+              <h2 className="ai-empty-title">今天想解决什么？</h2>
+              <p className="ai-empty-sub">
+                把题目拍照或直接输入，我可以讲题；也能帮你录题库、记错题、写笔记、调计划。写库动作都会先给你确认。
+              </p>
+              <div className="ai-suggestion-grid">
                 {SUGGESTIONS.map((item) => (
-                  <button key={item.label} type="button" onClick={() => send(item.prompt)} style={{ ...BTN(false), fontSize: 11, padding: '6px 10px' }}>
-                    {item.label}
+                  <button key={item.key} type="button" className="ai-suggestion" onClick={() => send(item.prompt)}>
+                    <span className="ai-suggestion-top">
+                      <span className="ai-suggestion-icon"><Icon name={item.icon} size={14} /></span>
+                      <strong>{item.label}</strong>
+                    </span>
+                    <span>{item.desc}</span>
                   </button>
                 ))}
+              </div>
+              <div className="ai-empty-hint">
+                <kbd>Enter</kbd> 发送 · <kbd>Shift+Enter</kbd> 换行 · <kbd>Esc</kbd> 停止 · <kbd>Ctrl/⌘ K</kbd> 新对话
               </div>
             </div>
           ) : null}
@@ -1176,38 +1540,27 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
             return (
               <React.Fragment key={user?.id || reply?.id || `group-${groupIndex}`}>
                 {user ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                  <div className="ai-msg is-user">
                     {isEditing ? (
-                      <div style={{ width: 'min(720px, 88%)', padding: 10, ...CARD, background: 'var(--surface-elevated)' }}>
+                      <div className="ai-bubble is-user" style={{ width: 'min(720px, 90%)', padding: 10 }}>
                         <textarea
                           value={editing.text}
                           onChange={(event) => setEditing((prev) => (prev ? { ...prev, text: event.target.value } : prev))}
                           rows={3}
                           style={{
                             width: '100%', resize: 'vertical', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)',
-                            background: 'var(--surface-soft)', color: 'var(--text)', fontSize: 12.5, lineHeight: 1.6, fontFamily: 'inherit', boxSizing: 'border-box',
+                            background: 'rgba(0,0,0,0.2)', color: 'var(--text)', fontSize: 12.5, lineHeight: 1.6, fontFamily: 'inherit', boxSizing: 'border-box',
                           }}
                         />
                         <div style={{ display: 'flex', gap: 8, marginTop: 8, justifyContent: 'flex-end' }}>
-                          <button type="button" onClick={() => setEditing(null)} style={BTN(false)}>取消</button>
-                          <button type="button" onClick={submitEdit} disabled={!String(editing.text || '').trim()} style={{ ...BTN(true), opacity: String(editing.text || '').trim() ? 1 : 0.5 }}>保存并重发</button>
+                          <button type="button" onClick={() => setEditing(null)} className="ai-btn">取消</button>
+                          <button type="button" onClick={submitEdit} disabled={!String(editing.text || '').trim()} className="ai-btn is-primary">保存并重发</button>
                         </div>
                       </div>
                     ) : (
-                      <div style={{
-                        maxWidth: 'min(720px, 88%)',
-                        padding: '10px 13px',
-                        borderRadius: 12,
-                        background: 'var(--ai-user-bg)',
-                        border: '1px solid var(--ai-user-bg)',
-                        color: '#fff',
-                        fontSize: 12.5,
-                        lineHeight: 1.75,
-                        wordBreak: 'break-word',
-                        overflowWrap: 'anywhere',
-                      }}>
+                      <div className="ai-bubble is-user">
                         {(user.meta?.images || []).length ? (
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: user.content ? 8 : 0 }}>
+                          <div className="ai-bubble-images">
                             {user.meta.images.map((image) => (
                               <MessageImage key={image.path} path={image.path} />
                             ))}
@@ -1217,11 +1570,17 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                       </div>
                     )}
                     {!isEditing && user.content ? (
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <button type="button" onClick={() => copyMessage(user)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>复制</button>
-                        <button type="button" onClick={() => beginEdit(user)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>编辑</button>
+                      <div className="ai-msg-actions">
+                        <button type="button" className="ai-act-btn" onClick={() => copyMessage(user)}>
+                          <Icon name="copy" size={11} /> 复制
+                        </button>
+                        <button type="button" className="ai-act-btn" onClick={() => beginEdit(user)}>
+                          <Icon name="edit" size={11} /> 编辑
+                        </button>
                         {!group.replies.length ? (
-                          <button type="button" onClick={() => regenerate(user)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>重新生成</button>
+                          <button type="button" className="ai-act-btn" onClick={() => regenerate(user)}>
+                            <Icon name="refresh" size={11} /> 重新生成
+                          </button>
                         ) : null}
                       </div>
                     ) : null}
@@ -1229,62 +1588,80 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                 ) : null}
 
                 {reply ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+                  <div className="ai-msg is-ai">
                     {reply.content || reply.meta?.interrupted ? (
-                      <div style={{
-                        maxWidth: 'min(720px, 88%)',
-                        padding: '10px 13px',
-                        borderRadius: 12,
-                        background: 'var(--surface-elevated)',
-                        border: '1px solid var(--line)',
-                        color: 'var(--text)',
-                        fontSize: 12.5,
-                        lineHeight: 1.75,
-                        wordBreak: 'break-word',
-                        overflowWrap: 'anywhere',
-                      }}>
-                        <AIMessageContent content={reply.content} citations={reply.meta?.citations || []} onOpenCitation={setCitation} />
-                        {reply.meta?.interrupted ? (
-                          <div style={{ marginTop: 8, fontSize: 10.5, color: 'var(--warning)' }}>这条回答在生成过程中被中断，可以继续生成。</div>
-                        ) : null}
+                      <div className="ai-msg-line">
+                        <span className="ai-avatar"><Icon name="spark" size={14} /></span>
+                        <div className="ai-bubble is-ai">
+                          <AIMessageContent content={reply.content} citations={reply.meta?.citations || []} onOpenCitation={setCitation} />
+                          {reply.meta?.interrupted ? (
+                            <div className="ai-interrupt-note">这条回答在生成过程中被中断，可以继续生成。</div>
+                          ) : null}
+                        </div>
                       </div>
                     ) : null}
 
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingLeft: 2 }}>
+                    <div className="ai-msg-actions">
                       {reply.content ? (
-                        <button type="button" onClick={() => copyMessage(reply)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>复制</button>
+                        <button type="button" className="ai-act-btn" onClick={() => copyMessage(reply)}>
+                          <Icon name="copy" size={11} /> 复制
+                        </button>
                       ) : null}
                       {user ? (
-                        <button type="button" onClick={() => regenerate(user)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>重新生成</button>
+                        <button type="button" className="ai-act-btn" onClick={() => regenerate(user)}>
+                          <Icon name="refresh" size={11} /> 重新生成
+                        </button>
                       ) : null}
                       {reply.meta?.interrupted && user ? (
-                        <button type="button" onClick={() => continueReply(user, reply)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>继续生成</button>
+                        <button type="button" className="ai-act-btn" onClick={() => continueReply(user, reply)}>
+                          <Icon name="check" size={11} /> 继续生成
+                        </button>
                       ) : null}
-                      {reply.content ? (
-                        <>
-                          <button type="button" onClick={() => openBankModal(reply)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>收进题库</button>
-                          <button type="button" onClick={() => openNoteModal(reply)} style={{ ...BTN(false), fontSize: 11, padding: '4px 9px' }}>转成笔记</button>
-                        </>
-                      ) : null}
-                      {picked.total > 1 && user ? (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--muted)' }}>
-                          <button
-                            type="button"
-                            title="上一版"
-                            disabled={picked.index <= 0}
-                            onClick={() => setVersionPick((prev) => ({ ...prev, [user.id]: picked.index - 1 }))}
-                            style={{ ...BTN(false), padding: '2px 7px', fontSize: 11, opacity: picked.index <= 0 ? 0.45 : 1, cursor: picked.index <= 0 ? 'not-allowed' : 'pointer' }}
-                          >‹</button>
-                          <span>第 {picked.index + 1}/{picked.total} 版{picked.index === picked.total - 1 ? '（最新）' : ''}</span>
-                          <button
-                            type="button"
-                            title="下一版"
-                            disabled={picked.index >= picked.total - 1}
-                            onClick={() => setVersionPick((prev) => ({ ...prev, [user.id]: picked.index + 1 }))}
-                            style={{ ...BTN(false), padding: '2px 7px', fontSize: 11, opacity: picked.index >= picked.total - 1 ? 0.45 : 1, cursor: picked.index >= picked.total - 1 ? 'not-allowed' : 'pointer' }}
-                          >›</button>
-                        </div>
-                      ) : null}
+                      <div className="ai-more-wrap">
+                        <button
+                          type="button"
+                          className="ai-act-btn"
+                          onClick={(event) => { event.stopPropagation(); setMenuId((prev) => (prev === reply.id ? '' : reply.id)); }}
+                          onMouseDown={(event) => event.stopPropagation()}
+                          title="更多操作"
+                        >
+                          <Icon name="more" size={12} /> 更多
+                        </button>
+                        {menuId === reply.id ? (
+                          <div className="ai-more-menu" onMouseDown={(event) => event.stopPropagation()}>
+                            {reply.content ? (
+                              <>
+                                <button type="button" className="ai-more-item" onClick={() => { setMenuId(''); openBankModal(reply); }}>
+                                  <Icon name="target" size={12} /> 收进题库
+                                </button>
+                                <button type="button" className="ai-more-item" onClick={() => { setMenuId(''); openNoteModal(reply); }}>
+                                  <Icon name="book" size={12} /> 转成笔记
+                                </button>
+                              </>
+                            ) : null}
+                            {picked.total > 1 && user ? (
+                              <>
+                                <div className="ai-more-sep" />
+                                <div className="ai-version-row">
+                                  <button
+                                    type="button"
+                                    title="上一版"
+                                    disabled={picked.index <= 0}
+                                    onClick={() => setVersionPick((prev) => ({ ...prev, [user.id]: picked.index - 1 }))}
+                                  >‹</button>
+                                  <span>第 {picked.index + 1}/{picked.total} 版{picked.index === picked.total - 1 ? '（最新）' : ''}</span>
+                                  <button
+                                    type="button"
+                                    title="下一版"
+                                    disabled={picked.index >= picked.total - 1}
+                                    onClick={() => setVersionPick((prev) => ({ ...prev, [user.id]: picked.index + 1 }))}
+                                  >›</button>
+                                </div>
+                              </>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
 
                     {reply.meta?.action ? (() => {
@@ -1292,32 +1669,35 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                       // 学科分析插件：不是写库动作，给一个直接进入工作台的入口
                       if (action.type === 'run_analysis_plugin') {
                         const plugin = analysisPlugins.find((item) => item.id === action.pluginId);
+                        const targetName = plugin?.name || (action.pluginId ? action.pluginId : '自动判题');
                         return (
-                          <div style={{ maxWidth: 'min(680px, 88%)', padding: 12, ...CARD, background: 'var(--surface-elevated)' }}>
+                          <div className="ai-action-card">
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: 12, fontWeight: 700 }}>学科分析 · {plugin?.name || action.pluginId}</span>
+                              <span style={{ fontSize: 12, fontWeight: 700 }}>AI 分析 · {targetName}</span>
                               {plugin?.builtin ? <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, background: 'var(--accent-soft-bg)', color: 'var(--accent)', fontWeight: 600 }}>内置</span> : null}
                             </div>
                             <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.7 }}>
-                              由插件把题干/图片转成结构化中间结果并做确定性计算；数值以代码计算为准，模型只负责讲解。
+                              AI 会自动判定题型并调用对应插件，把题干/图片转成结构化中间结果并做确定性计算；数值以代码计算为准，模型只负责讲解。
                             </div>
                             <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                              {plugin ? (
-                                <button
-                                  type="button"
-                                  style={BTN(true)}
-                                  onClick={() => openAnalysisWithSession(action.pluginId, {
+                              <button
+                                type="button"
+                                style={BTN(true)}
+                                onClick={async () => {
+                                  const resolved = await resolveContextImages(user?.meta?.images);
+                                  if (!resolved.length) {
+                                    toast({ title: '没有可用的题目图片', message: '这道题没有自带插图；请在下方手动添加图片后重新识别。', tone: 'warning' });
+                                  }
+                                  await openAnalysisWithSession(action.pluginId || '', {
                                     text: [String(pinnedContext?.content || ''), String(user?.content || '')]
                                       .filter(Boolean)
                                       .join('\n\n'),
-                                    images: [],
+                                    images: resolved,
                                     sessionId: activeIdRef.current || activeId,
                                     subjectId: sessions.find((item) => item.id === (activeIdRef.current || activeId))?.subject_id || subjectId || '',
-                                  })}
-                                >打开分析工作台</button>
-                              ) : (
-                                <span style={{ fontSize: 11, color: 'var(--muted)' }}>该插件在当前科目不可用（未匹配或已禁用）</span>
-                              )}
+                                  });
+                                }}
+                              >进入 AI 工作台</button>
                               <button type="button" style={BTN(false)} onClick={() => ignoreAction(reply)}>取消</button>
                             </div>
                           </div>
@@ -1332,7 +1712,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                         || (plan.needsChoice && !choiceValue)
                       );
                       return (
-                        <div style={{ maxWidth: 'min(680px, 88%)', padding: 12, ...CARD, background: 'var(--surface-elevated)' }}>
+                        <div className="ai-action-card">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: 12, fontWeight: 700 }}>{describeAction(action).label}</span>
                             <span style={{ fontSize: 11, color: 'var(--muted)' }}>{describeAction(action).detail}</span>
@@ -1377,129 +1757,181 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
           })}
 
           {streamText ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-              <div style={{ maxWidth: 'min(720px, 88%)', padding: '10px 13px', borderRadius: 12, background: 'var(--surface-elevated)', border: '1px solid var(--line)', fontSize: 12.5, lineHeight: 1.75 }}>
-                {streamMode === 'continue' ? <div style={{ fontSize: 10.5, color: 'var(--muted)', marginBottom: 6 }}>接着上一版继续写…</div> : null}
-                <AIMessageContent content={streamText} citations={[]} />
+            <div className="ai-msg is-ai">
+              <div className="ai-msg-line">
+                <span className="ai-avatar"><Icon name="spark" size={14} /></span>
+                <div className="ai-bubble is-ai is-stream">
+                  {streamMode === 'continue' ? <div style={{ fontSize: 10.5, color: 'var(--muted)', marginBottom: 6 }}>接着上一版继续写…</div> : null}
+                  <AIMessageContent content={streamText} citations={[]} />
+                  <span className="ai-caret" />
+                </div>
               </div>
             </div>
           ) : null}
+          {sendError ? (
+            <div className="ai-error-card">
+              <span className="ai-error-icon"><Icon name="alert" size={14} /></span>
+              <div className="ai-error-body">
+                <div className="ai-error-title">{sendError.title || '这次没有生成成功'}</div>
+                <div className="ai-error-text">{sendError.message}</div>
+                <div className="ai-error-actions">
+                  <button type="button" className="ai-btn" onClick={retryLast} disabled={loading}>
+                    <Icon name="refresh" size={12} /> 重试
+                  </button>
+                  {!assistantConfigured ? (
+                    <button type="button" className="ai-btn is-primary" onClick={() => onOpenSettings?.()}>去配置模型</button>
+                  ) : null}
+                  <button type="button" className="ai-act-btn" onClick={() => setSendError(null)}>关闭</button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          {loadWarning ? (
+            <div className="ai-warn-card">
+              <span>{loadWarning}</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  setLoadWarning('');
+                  await loadSubjects();
+                  await loadSessions();
+                  if (activeIdRef.current) await loadMessages(activeIdRef.current);
+                }}
+              >重试</button>
+              <button type="button" onClick={() => setLoadWarning('')}>忽略</button>
+            </div>
+          ) : null}
           {loading && !streamText ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--muted)' }}>
+            <div className="ai-typing">
               <LuoCat size={18} className="luo-cat-bob" />
-              正在思考…
+              <span className="ai-typing-dots"><i /><i /><i /></span>
+              {slowResponse ? '仍在等待模型响应，可点击停止后重试…' : '正在思考…'}
             </div>
           ) : null}
         </div>
+          </div>
           {showJump ? (
-            <button
-              type="button"
-              onClick={jumpToBottom}
-              style={{
-                position: 'absolute', bottom: 14, left: '50%', transform: 'translateX(-50%)',
-                padding: '6px 12px', borderRadius: 16, border: '1px solid var(--line)',
-                background: 'var(--surface-elevated)', color: 'var(--text)', fontSize: 11, cursor: 'pointer',
-                boxShadow: '0 4px 14px rgba(0,0,0,0.18)', zIndex: 5,
-              }}
-            >
-              回到底部 ↓
+            <button type="button" className="ai-jump" onClick={jumpToBottom}>
+              <Icon name="arrowDown" size={12} /> 回到底部
             </button>
           ) : null}
         </div>
 
         {/* 输入区 */}
         <div
-          style={{ borderTop: '1px solid var(--line)', background: 'var(--surface)', padding: '10px 20px 14px' }}
-          onDragOver={(event) => { event.preventDefault(); }}
+          className="ai-composer"
+          onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
           onDrop={async (event) => {
             event.preventDefault();
+            setDragging(false);
             await addImages(extractDroppedImages(event));
           }}
         >
-          {analysisPlugins.length && onOpenAnalysis ? (
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>学科分析：</span>
-              {analysisPlugins.map((plugin) => (
-                <button
-                  key={plugin.id}
-                  type="button"
-                  onClick={() => openAnalysisWithSession(plugin.id, {
-                    text: [String(pinnedContext?.content || ''), String(input || '')].filter(Boolean).join('\n\n'),
-                    images,
+          <div className="ai-composer-inner">
+          {analysisPlugins.length && onOpenAnalysis && messages.some((m) => m?.meta?.action?.type === 'run_analysis_plugin') ? (
+            <div className="ai-quick-plugins">
+              <span className="ai-quick-label">AI 分析</span>
+              <button
+                type="button"
+                className="ai-chip"
+                title="重新打开本题的 AI 工作台（在当前对话内，无需回到上方卡片）"
+                onClick={async () => {
+                  let idx = -1;
+                  for (let i = messages.length - 1; i >= 0; i -= 1) {
+                    if (messages[i]?.meta?.action?.type === 'run_analysis_plugin') { idx = i; break; }
+                  }
+                  const action = idx >= 0 ? messages[idx].meta.action : null;
+                  // 该工作台动作前面最近的一条 user 消息，就是要分析的题目（含图片）
+                  let prevUser = null;
+                  for (let i = idx - 1; i >= 0; i -= 1) {
+                    if (messages[i]?.role === 'user') { prevUser = messages[i]; break; }
+                  }
+                  if (!prevUser) prevUser = [...messages].reverse().find((m) => m.role === 'user') || null;
+                  const seedText = [String(pinnedContext?.content || ''), String(prevUser?.content || '')].filter(Boolean).join('\n\n');
+                  const resolved = await resolveContextImages(prevUser?.meta?.images || []);
+                  await openAnalysisWithSession(action?.pluginId || '', {
+                    text: seedText,
+                    images: resolved,
                     sessionId: activeIdRef.current || activeId,
                     subjectId: sessions.find((item) => item.id === (activeIdRef.current || activeId))?.subject_id || subjectId || '',
-                  })}
-                  style={{ ...BTN(false), padding: '4px 9px', fontSize: 11 }}
-                  title={plugin.description}
-                >
-                  用「{plugin.name}」分析本题
-                </button>
-              ))}
+                  });
+                }}
+              >AI 分析本题</button>
             </div>
           ) : null}
           {images.length ? (
-            <div style={{ display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+            <div className="ai-attach-row">
               {images.map((image, index) => (
-                <div key={`${index}-${image.dataUrl.slice(-12)}`} style={{ position: 'relative' }}>
-                  <img src={image.dataUrl} alt="" style={{ width: 54, height: 54, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--line)' }} />
+                <div key={`${index}-${image.dataUrl.slice(-12)}`} className="ai-thumb">
+                  <img src={image.dataUrl} alt="" />
                   <button
                     type="button"
                     onClick={() => setImages((prev) => prev.filter((_, i) => i !== index))}
-                    style={{ position: 'absolute', top: -6, right: -6, width: 18, height: 18, borderRadius: 9, border: 'none', background: 'var(--danger)', color: '#fff', cursor: 'pointer', fontSize: 11, lineHeight: '18px', padding: 0 }}
+                    title="移除这张图片"
                   >×</button>
                 </div>
               ))}
             </div>
           ) : null}
 
-          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
-            <button type="button" onClick={() => fileRef.current?.click()} title="上传图片" style={{ ...BTN(false), padding: '8px 10px' }}>图片</button>
-            <button type="button" onClick={() => setPhoneOpen(true)} title="手机扫码传图（同一局域网）" style={{ ...BTN(false), padding: '8px 10px' }}>手机传图</button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              multiple
-              style={{ display: 'none' }}
-              onChange={async (event) => {
-                await addImages(event.target.files);
-                event.target.value = '';
-              }}
-            />
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              onPaste={async (event) => {
-                const files = extractClipboardImages(event);
-                if (files.length) {
-                  event.preventDefault();
-                  await addImages(files);
-                }
-              }}
-              onKeyDown={(event) => {
-                // 中文输入法组词时 Enter 是在确认候选词，不能当成发送
-                const composing = event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229;
-                if (event.key === 'Enter' && !event.shiftKey && !composing) {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-              placeholder="问问题、贴题目，或让我帮你录题 / 写笔记 / 调计划（Enter 发送，Shift+Enter 换行，Esc 停止生成）"
-              rows={2}
-              style={{
-                flex: 1, resize: 'none', padding: '9px 12px', borderRadius: 10, border: '1px solid var(--line)',
-                background: 'var(--surface-soft)', color: 'var(--text)', fontSize: 12.5, lineHeight: 1.6, fontFamily: 'inherit',
-              }}
-            />
-            {loading ? (
-              <button type="button" onClick={stop} style={BTN(false)}>停止</button>
-            ) : (
-              <button type="button" onClick={() => send()} disabled={!input.trim() && !images.length} style={{ ...BTN(true), opacity: !input.trim() && !images.length ? 0.5 : 1 }}>发送</button>
-            )}
-          </div>
-          <div style={{ fontSize: 10.5, color: 'var(--muted)', marginTop: 6 }}>
-            图片会随会话保存，每个会话最多保留 200 张；写题库、记错题、改计划等动作执行前都会先让你确认。
+          <div className={`ai-composer-card${dragging ? ' is-dragging' : ''}`}>
+              <textarea
+                ref={inputRef}
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onPaste={async (event) => {
+                  const files = extractClipboardImages(event);
+                  if (files.length) {
+                    event.preventDefault();
+                    await addImages(files);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  // 中文输入法组词时 Enter 是在确认候选词，不能当成发送
+                  const composing = event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229;
+                  if (event.key === 'Enter' && !event.shiftKey && !composing) {
+                    event.preventDefault();
+                    send();
+                  }
+                }}
+                placeholder="问问题、贴题目，或让我帮你录题 / 写笔记 / 调计划"
+                rows={2}
+              />
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={async (event) => {
+                  await addImages(event.target.files);
+                  event.target.value = '';
+                }}
+              />
+              <div className="ai-toolbar">
+                <button type="button" className="ai-tool-btn" onClick={() => fileRef.current?.click()} title="上传图片">
+                  <Icon name="image" size={13} /> 图片
+                </button>
+                <button type="button" className="ai-tool-btn" onClick={() => setPhoneOpen(true)} title="手机扫码传图（同一局域网）">
+                  <Icon name="phone" size={13} /> 手机传图
+                </button>
+                <span className="ai-toolbar-spacer" />
+                <span className="ai-shortcut-hint">Enter 发送 · Shift+Enter 换行 · Esc 停止</span>
+                {loading ? (
+                  <button type="button" className="ai-stop-btn" onClick={stop}>
+                    <Icon name="stop" size={12} /> 停止
+                  </button>
+                ) : (
+                  <button type="button" className="ai-send-btn" onClick={() => send()} disabled={!input.trim() && !images.length} title="发送">
+                    <Icon name="send" size={15} />
+                  </button>
+                )}
+              </div>
+            </div>
+          <div className="ai-composer-foot">
+              图片会随会话保存，每个会话最多保留 200 张；写题库、记错题、改计划等动作执行前都会先让你确认。
+            </div>
           </div>
         </div>
       </div>

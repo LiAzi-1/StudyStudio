@@ -18,6 +18,7 @@ const V = require('./vault');
 const noteSync = require('./noteSync');
 const mindmap = require('./mindmap');
 const home = require('./home');
+const englishMirror = require('./englishMirror');
 
 const PREF_VAULT = 'obsidian.vaultPath';
 const PREF_AUTO = 'obsidian.autoSync';
@@ -182,9 +183,20 @@ function refresh(options = {}) {
     result.steps.push = noteSync.pushNotes({ vaultDir, notes: freshNotes, subjects });
   }
 
+  // 英语词库镜像（插件独立库）：写只读 Markdown，并把结构化词库交给知识地图挂词汇节点
+  let english = null;
+  try {
+    english = englishMirror.build({ vaultDir });
+  } catch (error) {
+    console.warn('[Obsidian] 英语词库镜像失败:', error?.message || error);
+  }
+  result.steps.english = english && english.ok
+    ? { file: english.file, decks: english.deckCount, cards: english.total }
+    : { skipped: true, reason: english?.reason || 'failed' };
+
   const state = noteSync.loadState(vaultDir);
   if (options.mindmap !== false) {
-    result.steps.mindmap = mindmap.build({ vaultDir, notes: freshNotes, subjects, state });
+    result.steps.mindmap = mindmap.build({ vaultDir, notes: freshNotes, subjects, state, english });
   }
   result.steps.home = { file: home.writeHome({ vaultDir, notes: freshNotes, subjects, state }) };
 
@@ -201,7 +213,13 @@ function pushOnly() {
   const notes = listNotes();
   const subjects = listSubjects();
   const push = noteSync.pushNotes({ vaultDir, notes, subjects });
-  return { vaultDir, push };
+  let english = null;
+  try {
+    english = englishMirror.build({ vaultDir });
+  } catch (error) {
+    console.warn('[Obsidian] 英语词库镜像失败:', error?.message || error);
+  }
+  return { vaultDir, push, english };
 }
 
 /* ------------------------------------------------- 单篇笔记定位 */
@@ -374,7 +392,13 @@ function startAutoSync({ intervalMs = 45000 } = {}) {
         const notes = listNotes();
         const subjects = listSubjects();
         noteSync.pushNotes({ vaultDir, notes, subjects });
-        mindmap.build({ vaultDir, notes, subjects, state: noteSync.loadState(vaultDir) });
+        let english = null;
+        try {
+          english = englishMirror.build({ vaultDir });
+        } catch (error) {
+          console.warn('[Obsidian] 英语词库镜像失败:', error?.message || error);
+        }
+        mindmap.build({ vaultDir, notes, subjects, state: noteSync.loadState(vaultDir), english });
         runtime?.onNotesPulled?.(result.pulled);
       }
     } catch (error) {

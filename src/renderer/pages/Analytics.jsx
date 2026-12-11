@@ -172,6 +172,8 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
   });
   const [categories, setCategories] = useState([]);
   const [recommend, setRecommend] = useState([]);
+  const [englishStats, setEnglishStats] = useState(null);
+  const [englishCategories, setEnglishCategories] = useState(null);
   const [diagnosis, setDiagnosis] = useState("");
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [diagnosisError, setDiagnosisError] = useState("");
@@ -189,6 +191,15 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
         setCategories(c);
         setRecommend(Array.isArray(r) ? r : []);
       } catch (e) { console.error(e); }
+      // 英语学习插件独立数据域：插件未启用时接口不存在，静默跳过。
+      try {
+        const [es, ec] = await Promise.all([
+          window.openexam?.translationReview?.getStats?.() || Promise.resolve(null),
+          window.openexam?.translationReview?.getCategoryStats?.() || Promise.resolve(null),
+        ]);
+        if (es && typeof es === "object") setEnglishStats(es);
+        if (ec && typeof ec === "object") setEnglishCategories(ec);
+      } catch (e) { /* 英语插件未启用，忽略 */ }
     })();
   }, []);
 
@@ -196,6 +207,13 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
   const totalDone      = categories.reduce((sum, c) => sum + (c.done || 0), 0);
   const completionRate = totalPossible > 0 ? Math.round((totalDone / totalPossible) * 100) : 0;
   const unanswered     = Math.max(0, totalPossible - stats.correctCount - stats.wrongCount);
+
+  // —— 英语词库复习（来自英语学习插件独立库）——
+  const ENGLISH_CAT_LABELS = { new: "生词", rare: "生僻", writing: "写作", phrase: "短语" };
+  const hasEnglish = Boolean(englishStats && englishStats.total > 0);
+  const englishAccuracy = englishStats && englishStats.accuracy !== null && englishStats.accuracy !== undefined
+    ? englishStats.accuracy
+    : null;
 
   const radarData = categories
     .map((c, i) => {
@@ -240,6 +258,9 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
       `错误/跳过: ${stats.wrongCount}`,
       `未练习: ${unanswered}`,
       `薄弱分类: ${weakest.map((item) => `${item.name}(${item.pct}%)`).join("、") || "暂无"}`,
+      ...(hasEnglish ? [
+        `英语词库: 共 ${englishStats.total} 张，新词 ${englishStats.newCount || 0}，到期 ${englishStats.dueCount || 0}，今日复习 ${englishStats.reviewedToday || 0}${englishAccuracy === null ? "" : `（正确率 ${englishAccuracy}%）`}，错词 ${englishStats.wrongCount || 0}`,
+      ] : []),
       "请按以下结构输出：",
       "1. 现状判断（1-2句）",
       "2. 关键问题（最多3条）",
@@ -265,33 +286,21 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
   };
 
   return (
-    <section className="main-panel" style={{
-      padding: "0 0 0 0",
-      display: "flex", flexDirection: "column",
-      overflow: "hidden", height: "100%", boxSizing: "border-box",
-    }}>
+    <section className="main-panel analytics-page">
       {/* ── Page Header ── */}
-      <header style={{
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-        padding: "14px 24px 12px 22px", borderBottom: "1px solid var(--line)", flexShrink: 0,
-      }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-          <div style={{ fontSize: 11, color: "var(--muted)" }}>我的 › 分析报告</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <div style={{
-              width: 28, height: 28, borderRadius: 8,
-              background: "linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%)",
-              display: "grid", placeItems: "center", color: "#fff",
-              boxShadow: "0 8px 18px rgba(15,23,42,0.08)",
-            }}>
+      <header className="analytics-head">
+        <div className="analytics-head-left">
+          <div className="analytics-crumb">我的 › 分析报告</div>
+          <div className="analytics-title-row">
+            <div className="analytics-mark">
               <Icon path={ICONS.bar} size={14} color="#fff" sw={2} />
             </div>
-            <h2 style={{ fontSize: 17, fontWeight: 600, margin: 0, letterSpacing: "-0.4px" }}>分析报告</h2>
+            <h2 className="page-heading">分析报告</h2>
           </div>
         </div>
 
         {/* Header stats pills */}
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className="analytics-pills">
           {[
             { label: "总进度", val: `${completionRate}%`, color: "var(--accent)", bg: "var(--accent-soft-bg)", border: "var(--accent-border-soft)" },
             { label: "正确率", val: `${stats.accuracy}%`, color: "var(--success)", bg: "var(--success-soft)", border: "var(--success-border)" },
@@ -309,14 +318,39 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
       </header>
 
       {/* ── Body ── */}
-      <div style={{ flex: 1, overflow: "auto", padding: "20px 24px 24px 22px", display: "flex", flexDirection: "column", gap: 20 }}>
+      <div className="analytics-body">
 
         {/* Row 1 — 4 summary stat cards */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+        <div className="analytics-summary-grid">
           {summaryCards.map(c => (
             <StatCard key={c.label} {...c} />
           ))}
         </div>
+
+        {/* Row 1b — 英语词库复习（插件数据域） */}
+        {hasEnglish && (
+          <div>
+            <SectionHead icon={ICONS.book} title="英语词库复习" iconColor="var(--info)" iconBg="var(--info-soft)"
+              action={<span style={{ fontSize: 11, color: "var(--muted)" }}>{englishStats.deckCount || 0} 个词库 · 共 {englishStats.total} 张卡片</span>}
+            />
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "var(--sp-3)", marginTop: 12 }}>
+              <StatCard label="词条总量" value={(englishStats.total || 0).toLocaleString()} unit="张" icon={ICONS.book} {...PALETTES.accent} />
+              <StatCard label="今日复习" value={(englishStats.reviewedToday || 0).toLocaleString()} unit="张" icon={ICONS.flash} note={`正确 ${englishStats.correctToday || 0} 张`} {...PALETTES.info} />
+              <StatCard label="今日正确率" value={englishAccuracy === null ? "—" : englishAccuracy} unit={englishAccuracy === null ? "" : "%"} icon={ICONS.check} {...PALETTES.success} />
+              <StatCard label="到期待复习" value={(englishStats.dueCount || 0).toLocaleString()} unit="张" icon={ICONS.clock} note={`新词 ${englishStats.newCount || 0}`} {...PALETTES.warning} />
+              <StatCard label="英语错词" value={(englishStats.wrongCount || 0).toLocaleString()} unit="张" icon={ICONS.cross} note={`星标 ${englishStats.starredCount || 0}`} {...PALETTES.danger} />
+            </div>
+            {englishCategories && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+                {Object.entries(ENGLISH_CAT_LABELS).map(([k, label]) => (
+                  <span key={k} style={{ fontSize: 11, color: "var(--muted)", background: "var(--neutral-soft-bg)", borderRadius: 12, padding: "3px 10px" }}>
+                    {label} <b style={{ color: "var(--text)" }}>{englishCategories[k] || 0}</b>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {recommend.length > 0 && (
           <div className="home-recommend analytics-recommend">
@@ -341,10 +375,10 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
         )}
 
         {/* Row 2 — two-column layout */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 300px", gap: 20, flex: 1, minHeight: 0 }}>
+        <div className="analytics-columns">
 
           {/* LEFT: category mastery */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="analytics-left">
             <SectionHead icon={ICONS.target} title="知识板块掌握度（按正确率）" iconColor="var(--accent)" iconBg="var(--accent-soft-bg)"
               action={<span style={{ fontSize: 11, color: "var(--muted)" }}>完成度仅作参考</span>}
             />
@@ -376,32 +410,23 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
           </div>
 
           {/* RIGHT: ring charts + AI terminal */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <div className="analytics-right">
 
             {/* Donut trio */}
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <SectionHead icon={ICONS.pie} title="核心指标" iconColor="var(--warning)" iconBg="var(--warning-soft)" />
-              <div style={{
-                display: "flex", justifyContent: "space-around", alignItems: "flex-start",
-                padding: "8px 0 4px",
-                background: "transparent", borderRadius: 0,
-                border: "none",
-              }}>
+              <div className="analytics-donut-trio">
                 {[
                   { pct: completionRate,   color: "var(--accent)", track: "var(--accent-soft-bg)", label: "完成度" },
                   { pct: stats.accuracy,   color: "var(--success)", track: "var(--success-soft)", label: "正确率" },
                   { pct: totalPossible > 0 ? Math.round((stats.wrongCount / totalPossible) * 100) : 0,
                     color: "var(--danger)", track: "var(--danger-soft)", label: "错误率" },
                 ].map(r => (
-                  <div key={r.label} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                  <div key={r.label} className="analytics-donut">
                     <div style={{ position: "relative" }}>
                       <DonutRing pct={r.pct} size={68} stroke={6} color={r.color} track={r.track} label="" />
-                      <div style={{
-                        position: "absolute", inset: 0, display: "flex",
-                        alignItems: "center", justifyContent: "center",
-                        paddingBottom: 2,
-                      }}>
-                        <span style={{ fontSize: 13, fontWeight: 700, color: r.color, fontFamily: "monospace" }}>{r.pct}%</span>
+                      <div className="analytics-donut-value">
+                        <span style={{ fontSize: 13, fontWeight: 700, color: r.color }}>{r.pct}%</span>
                       </div>
                     </div>
                     <span style={{ fontSize: 11, color: "var(--muted)", textAlign: "center" }}>{r.label}</span>
@@ -413,30 +438,29 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
             {/* Stats breakdown */}
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <SectionHead icon={ICONS.flash} title="答题明细" iconColor="var(--success)" iconBg="var(--success-soft)" />
-              <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+              <div className="analytics-breakdown">
                 {[
                   { label: "正确解答", val: stats.correctCount, unit: "道", color: "var(--success)", icon: ICONS.check },
                   { label: "错误 / 跳过", val: stats.wrongCount, unit: "道", color: "var(--danger)", icon: ICONS.cross },
                   { label: "尚未练习", val: unanswered, unit: "道", color: "var(--muted)", icon: ICONS.clock },
                   { label: "总做题量", val: stats.totalDone, unit: "道", color: "var(--accent)", icon: ICONS.trend, bold: true },
-                ].map((row, i, arr) => (
-                  <div key={row.label} style={{
-                    display: "flex", justifyContent: "space-between", alignItems: "center",
-                    padding: "9px 0",
-                    borderBottom: i < arr.length - 1 ? "1px dashed var(--line)" : "none",
-                  }}>
+                ].map((row) => (
+                  <div key={row.label} className="analytics-breakdown-row">
                     <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                       <div style={{ color: row.color, opacity: 0.8, display: "flex" }}>
                         <Icon path={row.icon} size={13} color={row.color} sw={2} />
                       </div>
                       <span style={{ fontSize: 12, color: "var(--muted)" }}>{row.label}</span>
                     </div>
-                    <span style={{
-                      fontSize: row.bold ? 14 : 13,
-                      fontWeight: row.bold ? 700 : 600,
-                      color: row.color, fontFamily: "monospace",
-                    }}>
-                      {row.val.toLocaleString()}<span style={{ fontSize: 10, fontWeight: 400, marginLeft: 2, color: "var(--muted)", fontFamily: "sans-serif" }}>{row.unit}</span>
+                    <span
+                      className="analytics-number"
+                      style={{
+                        fontSize: row.bold ? 14 : 13,
+                        fontWeight: row.bold ? 700 : 600,
+                        color: row.color,
+                      }}
+                    >
+                      {row.val.toLocaleString()}<span style={{ fontSize: 10, fontWeight: 400, marginLeft: 2, color: "var(--muted)" }}>{row.unit}</span>
                     </span>
                   </div>
                 ))}
@@ -444,16 +468,9 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
             </div>
 
             {/* AI terminal */}
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="analytics-terminal">
               <SectionHead icon={ICONS.chat} title="AI 智能诊断" iconColor="var(--category-shuliang)" iconBg="var(--neutral-soft-bg)" />
-              <div style={{
-                flex: 1, borderRadius: 0, padding: "12px 0",
-                background: "transparent",
-                borderTop: "1px solid var(--line)",
-                borderBottom: "1px solid var(--line)",
-                fontSize: 12, color: "var(--muted)", lineHeight: 1.65,
-                fontFamily: "monospace", display: "flex", flexDirection: "column", gap: 8,
-              }}>
+              <div className="analytics-terminal-output">
                 {diagnosisLoading ? (
                   <div style={{ opacity: 0.85 }}>
                     <span style={{ color: "var(--accent)", fontWeight: 600 }}>[SYSTEM]</span> 正在生成诊断...
@@ -470,19 +487,7 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
                     &gt; 已接入当前统计与分类掌握度。
                   </div>
                 )}
-                <div
-                  style={{
-                    marginTop: "auto", display: "inline-flex", alignItems: "center", gap: 5,
-                    padding: "5px 10px", background: "var(--accent-soft-bg)",
-                    color: "var(--accent)", borderRadius: 6, cursor: "pointer",
-                    fontSize: 11, fontFamily: "sans-serif", fontWeight: 500,
-                    border: "1px solid var(--accent-border-soft)", transition: "background 0.2s",
-                    alignSelf: "flex-start",
-                  }}
-                  onMouseEnter={e => e.currentTarget.style.background = "var(--accent-soft-bg-strong)"}
-                  onMouseLeave={e => e.currentTarget.style.background = "var(--accent-soft-bg)"}
-                  onClick={handleGenerateDiagnosis}
-                >
+                <div className="analytics-diagnosis-cta" onClick={handleGenerateDiagnosis}>
                   <Icon path={<path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0zM12 9v4M12 17h.01"/>} size={11} color="var(--accent)" sw={2} />
                   {aiReady ? (diagnosis ? "重新生成诊断" : "生成智能诊断") : "前往设置 / Settings"}
                 </div>

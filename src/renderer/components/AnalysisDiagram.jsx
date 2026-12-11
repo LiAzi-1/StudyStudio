@@ -1,4 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { lazy, useMemo, Suspense } from 'react';
+import CircuitEditor from './CircuitEditor.jsx';
+import { PowerSystemMini } from './ElectricalSymbol.jsx';
+import ControlDiagram from './control/ControlDiagram.jsx';
+
+const MathDiagram = lazy(() => import('./math/MathDiagram.jsx'));
 
 /**
  * 学科分析简图（纯 SVG，由 IR 直接绘制）。
@@ -361,6 +366,59 @@ function PhasorView({ ir, result, compact = false }) {
 
   const refPoint = toPoint(Math.cos(radiansOf(reference.angle || 0)) * maxExtent, Math.sin(radiansOf(reference.angle || 0)) * maxExtent);
 
+  // AI 答疑补充的相量用紫色虚线单独区分；调节前的虚线相量仍不标名称
+  const colorOf = (item) => {
+    if (item.source === 'assistant') return '#7c3aed';
+    return item.quantity === 'current' ? '#ea580c' : 'var(--accent, #2563eb)';
+  };
+
+  // 首尾相接的相量：头部与另一条的起点重合。这类位置要腾空，否则箭头 / 标签会压住直角顶点
+  const pixelSegments = segments.map((item) => ({
+    item,
+    start: toPoint(item.start.real, item.start.imag),
+    end: toPoint(item.end.real, item.end.imag),
+  }));
+  const jointHeadIndexes = new Set();
+  pixelSegments.forEach((a, indexA) => {
+    pixelSegments.forEach((b, indexB) => {
+      if (indexA === indexB) return;
+      if (Math.hypot(a.end.x - b.start.x, a.end.y - b.start.y) <= 2.5) jointHeadIndexes.add(indexA);
+    });
+  });
+
+  // 正交辅助：首尾相接的电压相量与某条电流相量方向成 90° 时，
+  // 在共用顶点补一条平行于电流相量的短虚线和直角标记，让 90° 直接可见（不改线段几何）
+  const rightAngleAids = [];
+  pixelSegments.forEach((a, indexA) => {
+    if (a.item.dashed) return;
+    if (Math.hypot(a.item.start.real, a.item.start.imag) < 1e-6) return;
+    const aLen = Math.hypot(a.end.x - a.start.x, a.end.y - a.start.y) || 1;
+    const aUx = (a.end.x - a.start.x) / aLen;
+    const aUy = (a.end.y - a.start.y) / aLen;
+    pixelSegments.some((b, indexB) => {
+      if (indexA === indexB || b.item.dashed) return false;
+      const bLen = Math.hypot(b.end.x - b.start.x, b.end.y - b.start.y) || 1;
+      const bUx = (b.end.x - b.start.x) / bLen;
+      const bUy = (b.end.y - b.start.y) / bLen;
+      const dot = aUx * bUx + aUy * bUy;
+      if (Math.abs(dot) > 0.01) return false;
+      if (rightAngleAids.some((aid) => Math.hypot(aid.x - a.start.x, aid.y - a.start.y) < 6)) return true;
+      const rayLength = compact ? 15 : 24;
+      const mark = compact ? 6 : 9;
+      const p1 = { x: a.start.x + bUx * mark, y: a.start.y + bUy * mark };
+      const p2 = { x: p1.x + aUx * mark, y: p1.y + aUy * mark };
+      const p3 = { x: a.start.x + aUx * mark, y: a.start.y + aUy * mark };
+      rightAngleAids.push({
+        x: a.start.x,
+        y: a.start.y,
+        rayEnd: { x: a.start.x + bUx * rayLength, y: a.start.y + bUy * rayLength },
+        color: colorOf(b.item),
+        points: `${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y}`,
+      });
+      return true;
+    });
+  });
+
   // 标签避让：先给每个箭头找候选位置，放不下就换位，并用引线指回箭头
   const labelFont = compact ? 8.4 : 9.6;
   const occupied = [];
@@ -395,25 +453,32 @@ function PhasorView({ ir, result, compact = false }) {
     { dx: 0, dy: -14, anchor: 'middle' },
     { dx: 0, dy: 20, anchor: 'middle' },
   ];
-  // AI 答疑补充的相量用紫色虚线单独区分；调节前的虚线相量仍不标名称
-  const colorOf = (item) => {
-    if (item.source === 'assistant') return '#7c3aed';
-    return item.quantity === 'current' ? '#ea580c' : 'var(--accent, #2563eb)';
-  };
-  const labelLayout = segments.filter((item) => !item.dashed || item.source === 'assistant').map((item) => {
+  // 首尾相接的相量标签优先放到杆身中点上方 / 下方，给直角顶点让位
+  const jointCandidates = [
+    { at: 'mid', dx: 0, dy: -9, anchor: 'middle' },
+    { at: 'mid', dx: 0, dy: 16, anchor: 'middle' },
+    { at: 'mid', dx: 0, dy: -20, anchor: 'middle' },
+  ];
+  const labelLayout = segments.map((item, index) => ({ item, index }))
+    .filter(({ item }) => !item.dashed || item.source === 'assistant')
+    .map(({ item, index }) => {
     const head = toPoint(item.end.real, item.end.imag);
+    const tail = toPoint(item.start.real, item.start.imag);
+    const middle = { x: (head.x + tail.x) / 2, y: (head.y + tail.y) / 2 };
     // 图内只放相量名称；幅值、角度与含义统一放到图外的「图示说明」
     const text = item.label;
     const boxWidth = Math.min(width - 44, Math.max(24, text.length * labelFont * 0.58 + 8));
     const boxHeight = labelFont + 4;
     let chosen = null;
-    for (const candidate of candidates) {
+    const itemCandidates = jointHeadIndexes.has(index) ? [...jointCandidates, ...candidates] : candidates;
+    for (const candidate of itemCandidates) {
+      const anchorAt = candidate.at === 'mid' ? middle : head;
       const boxLeft = candidate.anchor === 'start'
-        ? head.x + candidate.dx
+        ? anchorAt.x + candidate.dx
         : candidate.anchor === 'end'
-          ? head.x + candidate.dx - boxWidth
-          : head.x + candidate.dx - boxWidth / 2;
-      const baseline = head.y + candidate.dy;
+          ? anchorAt.x + candidate.dx - boxWidth
+          : anchorAt.x + candidate.dx - boxWidth / 2;
+      const baseline = anchorAt.y + candidate.dy;
       if (boxLeft < 2 || boxLeft + boxWidth > width - 2 || baseline - boxHeight < 14 || baseline > height - 30) continue;
       const box = { left: boxLeft, top: baseline - boxHeight + 3, right: boxLeft + boxWidth, bottom: baseline + 3 };
       if (occupied.some((used) => overlaps(box, used))) continue;
@@ -433,7 +498,8 @@ function PhasorView({ ir, result, compact = false }) {
     const color = colorOf(item);
     const towardX = Math.max(chosen.box.left, Math.min(head.x, chosen.box.right));
     const towardY = Math.max(chosen.box.top, Math.min(head.y, chosen.box.bottom));
-    const leader = Math.hypot(towardX - head.x, towardY - head.y) > 14;
+    // 只在标签确实远离箭头时才画引线；贴着标签的引线容易被看成相量的延续方向
+    const leader = Math.hypot(towardX - head.x, towardY - head.y) > 18;
     return { item, head, text, color, chosen, leader, towardX, towardY };
   });
   return (
@@ -482,6 +548,29 @@ function PhasorView({ ir, result, compact = false }) {
           <text x={badge.x} y={badge.y + 0.5} fontSize="9" fontWeight={700} textAnchor="middle" fill="var(--accent, #2563eb)">
             {String(badge.index + 1)}
           </text>
+        </g>
+      ))}
+
+      {/* 正交辅助：共用顶点处补一条平行于对应电流相量的短虚线 + 直角标记 */}
+      {rightAngleAids.map((aid, index) => (
+        <g key={`right-angle-${index}`}>
+          <line
+            x1={aid.x}
+            y1={aid.y}
+            x2={aid.rayEnd.x}
+            y2={aid.rayEnd.y}
+            stroke={aid.color}
+            strokeWidth="1"
+            strokeDasharray="3 3"
+            opacity="0.5"
+          />
+          <polyline
+            points={aid.points}
+            fill="none"
+            stroke="var(--muted, #64748b)"
+            strokeWidth="0.9"
+            opacity="0.75"
+          />
         </g>
       ))}
 
@@ -548,6 +637,8 @@ export function PhasorFigureLegend({ ir, result }) {
     .filter((item) => Number(item?.magnitude) > 0);
   if (!guides.length && !phasors.length) return null;
   const illustrative = Boolean(ir?.normalized || result?.normalized);
+  const hasHeadToTail = phasors.some((item) => item?.start
+    && (Math.abs(Number(item.start.real)) > 1e-9 || Math.abs(Number(item.start.imag)) > 1e-9));
   const muted = { fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.7 };
   return (
     <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, border: '1px dashed var(--line)', background: 'var(--surface)', display: 'grid', gap: 6 }}>
@@ -582,7 +673,7 @@ export function PhasorFigureLegend({ ir, result }) {
         </div>
       ) : null}
       <div style={muted}>
-        横轴为实轴（0°），纵轴为虚轴（+90°）；虚线为参考轴、调节前相量或 AI 补充关系，紫色为 AI 答疑补充，蓝色为电压、橙色为电流。
+        横轴为实轴（0°），纵轴为虚轴（+90°）；虚线为参考轴、调节前相量或 AI 补充关系，紫色为 AI 答疑补充，蓝色为电压、橙色为电流。{hasHeadToTail ? '首尾相接处的直角标记表示该电压相量与对应电流相量方向垂直（示意）。' : ''}
       </div>
     </div>
   );
@@ -621,9 +712,20 @@ function PhasorCanvas({ ir, result, height = 480, onExpand, onClose }) {
     setPan(panRef.current);
   }, []);
 
+  // 只有图数据语义变化（新题 / 新步骤）才重置视图；父组件重渲染产生新对象时不打断用户缩放。
+  const viewSignature = useMemo(() => {
+    try {
+      return `${JSON.stringify(ir || {})}|${JSON.stringify(result?.phasors || result?.guides || null)}`;
+    } catch {
+      return '';
+    }
+  }, [ir, result]);
+  const viewSignatureRef = useRef('');
   useEffect(() => {
+    if (viewSignatureRef.current === viewSignature) return;
+    viewSignatureRef.current = viewSignature;
     fit();
-  }, [fit, ir, result]);
+  }, [fit, viewSignature]);
 
   useEffect(() => {
     const el = boxRef.current;
@@ -727,7 +829,7 @@ function PhasorCanvas({ ir, result, height = 480, onExpand, onClose }) {
 }
 
 /** 主图查看器：内嵌可缩放画布 + 放大浮层 */
-export function PhasorDiagramViewer({ ir, result }) {
+export function PhasorDiagramViewer({ ir, result, height = 560 }) {
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     if (!expanded) return undefined;
@@ -737,7 +839,7 @@ export function PhasorDiagramViewer({ ir, result }) {
   }, [expanded]);
   return (
     <>
-      <PhasorCanvas ir={ir} result={result} height={560} onExpand={() => setExpanded(true)} />
+      <PhasorCanvas ir={ir} result={result} height={height} onExpand={() => setExpanded(true)} />
       {expanded ? (
         <div
           role="dialog"
@@ -758,9 +860,46 @@ export function PhasorDiagramViewer({ ir, result }) {
   );
 }
 
-export default function AnalysisDiagram({ ir, result, compact = false }) {
+export default function AnalysisDiagram({ ir, result, compact = false, onIrChange, editable = false, onSolve }) {
   if (!ir) {
     return <div style={{ padding: 20, fontSize: 12, color: 'var(--muted)' }}>还没有结构化结果：先识别题干或图片。</div>;
+  }
+  if (ir.kind === 'control') {
+    return (
+      <ControlDiagram
+        ir={ir}
+        result={result}
+        compact={compact}
+        editable={editable}
+        onIrChange={onIrChange}
+        onSolve={onSolve}
+      />
+    );
+  }
+  if (ir.kind === 'math') {
+    return (
+      <Suspense fallback={<div style={{ padding: 20, fontSize: 12, color: 'var(--muted)' }}>正在加载数学图示…</div>}>
+        <MathDiagram
+          ir={ir}
+          result={result}
+          compact={compact}
+          editable={editable}
+          onIrChange={onIrChange}
+          onSolve={onSolve}
+        />
+      </Suspense>
+    );
+  }
+  if (ir.kind === 'powerSystem') {
+    if (compact) return <PowerSystemMini ir={ir} height={150} showLabels={false} />;
+    // 两阶段都用同一个编辑器渲染：原题图可编辑，变换结果只读。
+    // 变换结果走老画布会换一套排线，看起来像两张不同的图，用户会以为图变了。
+    if (onIrChange) {
+      return <CircuitEditor ir={ir} editable={Boolean(editable) && ir.phase !== 'transformed'} onChange={onIrChange} height={560} highlight={ir.highlight || []} />;
+    }
+    // 只读展示（讲义插图等）：也用纯 SVG 的电路编辑器渲染，而不是 ReactFlow 画布，
+    // 否则「存为笔记图片」拿到的是 DOM 画布、导出的图会缺元件/连线。
+    return <CircuitEditor ir={ir} editable={false} height={560} highlight={ir.highlight || []} />;
   }
   if (ir.kind === 'phasor') return <PhasorView ir={ir} result={result} compact={compact} />;
   if (ir.kind === 'one-line') return <OneLineView ir={ir} result={result} />;

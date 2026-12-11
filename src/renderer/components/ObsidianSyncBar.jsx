@@ -87,6 +87,7 @@ export default function ObsidianSyncBar({ onToast, onSynced }) {
         if (push?.written) bits.push(`推送 ${push.written} 篇`);
         if (pull?.pulled?.length) bits.push(`拉回 ${pull.pulled.length} 篇`);
         if (res?.steps?.mindmap?.groups) bits.push(`${res.steps.mindmap.groups} 个知识点分组`);
+        if (res?.steps?.english?.decks) bits.push(`英语词库 ${res.steps.english.decks} 个`);
         onToast?.({
           title: successText,
           message: bits.length ? bits.join(" · ") : "已经是最新的",

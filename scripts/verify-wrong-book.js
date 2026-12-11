@@ -106,6 +106,21 @@ try {
   check('编辑保留复习进度', edited.review_stage === 1 && edited.review_count === 1);
   check('编辑内容已更新', edited.content === '自建多选题干（改）' && edited.reason === '计算错误');
 
+  const recategorized = database.updateWrongQuestionTaxonomy({ id: custom.id, category: 'ziliao', subCategory: 'zengzhang' });
+  check('错题知识模块可补录', recategorized.sub_category === 'zengzhang' && recategorized.category === 'ziliao');
+  check('补录模块不动复习进度和来源', recategorized.review_stage === 1 && recategorized.source_label === '2024 省考卷一');
+
+  const aiAdded = database.saveCustomWrongQuestion({
+    type: 'single', category: 'subject:subj_demo', subCategory: '控制系统的数学',
+    content: 'AI 添加的题', options: [{ key: 'A', content: '甲' }], answer: 'A',
+    sourceType: 'manual', sourceLabel: 'AI 添加 · 自动控制原理 · 对话《测试》',
+  });
+  check('AI 错题带学科/模块/来源写入',
+    aiAdded.category === 'subject:subj_demo'
+    && aiAdded.sub_category === '控制系统的数学'
+    && aiAdded.source_label === 'AI 添加 · 自动控制原理 · 对话《测试》');
+  database.removeWrongQuestion({ id: aiAdded.id });
+
   // 平台错题不允许被自建表单覆盖
   let blocked = false;
   try { database.saveCustomWrongQuestion({ id: 'wrong_q1', content: 'x', answer: 'A' }); } catch (_) { blocked = true; }

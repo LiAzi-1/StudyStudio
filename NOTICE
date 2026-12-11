@@ -1,0 +1,20 @@
+StudyStudio 第三方组件声明
+
+本文件列出 StudyStudio 使用的第三方组件及其许可。各组件的版权归其作者所有，
+具体条款以各组件随包附带的 LICENSE 文件为准。
+
+数学图示分析与渲染
+- mathjs 15.3.0 — Apache License 2.0
+  表达式解析、求值、符号求导与化简
+- Mafs 0.21.0 — MIT License
+  2D 交互式数学可视化（首版保留依赖，渲染层使用纯 SVG 以保证断线与标签可控）
+- KaTeX 0.16.22 — MIT License
+  数学公式排版
+
+其他既有依赖（节选）
+- React 18.3.1 — MIT License
+- Electron 30.x — MIT License
+- better-sqlite3 12.x — MIT License
+
+本项目的发行许可为 GPL-3.0-or-later；上述 MIT / Apache-2.0 组件与本项目许可兼容。
+如需完整依赖清单与版本，请参见 package-lock.json。

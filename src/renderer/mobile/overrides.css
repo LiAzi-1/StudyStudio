@@ -1,0 +1,1577 @@
+/* 移动端收口层：最后加载，把卡片 / 按钮 / 输入 / 标签的形态对齐桌面端
+   ui-card、ui-btn、ui-input。只收敛形态，不改动布局与信息架构。 */
+
+/* 1. 卡片：对齐桌面 .ui-card —— 抬升表面 + 16 圆角 + elevation-1 */
+.m-card-detail,
+.m-deck,
+.m-item,
+.m-continue,
+.m-msg-bubble,
+.m-result-view .m-result-step,
+.m-details,
+.w-sentence,
+.t-col,
+.t-notice,
+.t-decks-main,
+.t-decks-tree,
+.t-decks-list {
+  background: var(--m-card-elevated);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  box-shadow: var(--m-elevation-1);
+}
+
+/* 2. 按钮：对齐桌面 .ui-btn —— 8 圆角、白面、纯色主按钮、按下下沉 */
+.m-btn {
+  border-radius: var(--m-radius-sm);
+  background: var(--m-card-elevated);
+  border-color: var(--m-line);
+  color: var(--m-text);
+}
+.m-btn.primary {
+  background: var(--m-accent);
+  border-color: var(--m-accent);
+  color: var(--m-on-accent);
+}
+.m-btn:active:not(:disabled) { transform: translateY(1px); }
+.m-btn:disabled { opacity: 0.55; }
+
+.t-btn {
+  border-radius: var(--m-radius-sm);
+  background: var(--m-accent);
+  border: none;
+  color: var(--m-on-accent);
+}
+.t-btn.ghost {
+  background: var(--m-card-elevated);
+  border: 1px solid var(--m-line-strong);
+  color: var(--m-text);
+}
+.t-btn:active:not(:disabled) { transform: translateY(1px); }
+
+/* 3. 输入：对齐桌面 .ui-input —— 8 圆角、抬升表面、focus-ring */
+.m-input,
+.m-textarea,
+.m-search input,
+.m-chat-input input,
+.m-shadow-input,
+.m-pair-base,
+.m-paircode-cell,
+.t-decks-search,
+.t-sp-input {
+  border-radius: var(--m-radius-sm);
+  background: var(--m-card-elevated);
+  border-color: var(--m-line);
+}
+.m-input:hover,
+.m-textarea:hover,
+.m-search input:hover,
+.m-chat-input input:hover,
+.m-pair-base:hover,
+.t-decks-search:hover {
+  border-color: var(--m-accent-line);
+}
+.m-input:focus,
+.m-textarea:focus,
+.m-search input:focus,
+.m-chat-input input:focus,
+.m-pair-base:focus,
+.t-decks-search:focus,
+.t-sp-input:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+
+/* 4. 选项：沿用桌面卡片圆角，选中/对错态由组件自身覆盖 */
+.m-option {
+  border-radius: var(--m-radius-md);
+  background: var(--m-card-elevated);
+}
+
+/* 5. 标签 / 徽章：桌面端 8px 圆角 */
+.m-tag,
+.m-counts span,
+.m-version-chip,
+.m-chip,
+.t-chip,
+.t-decks-rec,
+.t-decks-cat,
+.t-decks-dict button,
+.t-decks-tool,
+.t-decks-more-btn,
+.t-decks-loadmore {
+  border-radius: var(--m-radius-sm);
+}
+
+/* 6. 统一过渡：与桌面 --dur-2 / --ease-out 一致 */
+.m-btn,
+.m-chip,
+.m-option,
+.m-deck,
+.m-item,
+.m-quick,
+.m-continue,
+.m-theme-toggle,
+.t-tab,
+.t-rail-ic,
+.t-quick,
+.t-continue,
+.t-btn,
+.t-decks-deckrow,
+.t-decks-row,
+.t-decks-tool {
+  transition:
+    background var(--m-dur-2) var(--m-ease-out),
+    border-color var(--m-dur-2) var(--m-ease-out),
+    color var(--m-dur-2) var(--m-ease-out),
+    box-shadow var(--m-dur-2) var(--m-ease-out);
+}
+
+/* 7. 平板左 rail：对齐桌面端收起态 80px，图标保持触控热区 */
+.t-rail { width: 80px; }
+.t-rail-ic { width: 48px; height: 48px; }
+/* 8. 编辑卡片：字段头与 AI 动作按钮 */
+.t-decks-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--m-muted);
+}
+.t-decks-editor-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.t-decks-editor-label .t-decks-tool {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+/* 9. 卡片「更多」面板：长难句 / 记忆树 / 笔记 / 改判 */
+.t-decks-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.m-extra {
+  padding: 10px 12px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card-2);
+}
+.m-extra-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--m-muted-2);
+  letter-spacing: 0.08em;
+}
+.m-extra-btn {
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+  background: var(--m-card-elevated);
+  color: var(--m-text);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.m-extra-btn:disabled { opacity: 0.55; }
+.m-extra-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.m-extra-note {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--m-muted);
+}
+.m-extra-textarea {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--m-text);
+  background: var(--m-card-elevated);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+  resize: vertical;
+}
+.m-extra-textarea:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+
+/* 长难句拆解 */
+.m-sb-meta {
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--m-muted-2);
+}
+.m-sb-line {
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--m-text);
+}
+.m-sb-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.m-sb-role {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-accent-soft);
+  border: 1px solid var(--m-accent-line);
+  font-size: 12px;
+}
+.m-sb-role b {
+  font-size: 10px;
+  color: var(--m-accent);
+}
+.m-sb-zh {
+  margin: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--m-muted);
+}
+.m-sb-parts {
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--m-text);
+}
+.m-sb-of { color: var(--m-muted); }
+
+/* 记忆树 */
+.m-tree-root {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--m-accent);
+  border-radius: 0 var(--m-radius-sm) var(--m-radius-sm) 0;
+  background: var(--m-accent-soft);
+}
+.m-tree-root b {
+  font-family: var(--m-display);
+  font-size: 15px;
+}
+.m-tree-root span {
+  font-size: 12px;
+  color: var(--m-muted);
+}
+.m-tree-formula {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.m-tree-part {
+  padding: 3px 7px;
+  border-radius: var(--m-radius-xs);
+  background: var(--m-card-elevated);
+  border: 1px solid var(--m-line);
+  font-size: 11.5px;
+}
+.m-tree-part em {
+  display: block;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--m-muted);
+}
+.m-tree-result {
+  align-self: center;
+  font-family: var(--m-display);
+  font-weight: 700;
+  color: var(--m-accent);
+}
+.m-tree-branch { margin-top: 10px; }
+.m-tree-label {
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--m-muted-2);
+  letter-spacing: 0.08em;
+}
+.m-tree-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.m-tree-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--m-line);
+  background: var(--m-card-elevated);
+  font-size: 11.5px;
+  color: inherit;
+  font-family: inherit;
+}
+.m-tree-item em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--m-muted);
+}
+/* 拓展词：AI 补的同根词 / 易混词，点一下加入学习队列 */
+.m-tree-ext {
+  font-style: normal;
+  padding: 0 5px;
+  border: 1px dashed var(--m-line);
+  border-radius: 999px;
+  color: var(--m-muted);
+  font-size: 9.5px;
+}
+/* 10. 推荐表达：列表、确认/改/删、生成 */
+.m-rec-list {
+  display: flex;
+  flex-direction: column;
+}
+.m-rec-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--m-line);
+}
+.m-rec-item:last-child { border-bottom: none; }
+.m-rec-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.m-rec-en {
+  font-size: 12.5px;
+  color: var(--m-text);
+}
+.m-rec-zh {
+  font-size: 11px;
+  color: var(--m-muted);
+}
+.m-rec-badge {
+  padding: 1px 7px;
+  border: 1px solid var(--m-accent-line);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--m-accent);
+}
+.m-rec-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+.m-extra-input {
+  width: 100%;
+  padding: 6px 9px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--m-text);
+  background: var(--m-card-elevated);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+}
+.m-extra-input:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+/* 11. 键位设置 */
+.m-keymap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.m-keymap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+}
+.m-keymap-label {
+  flex: 0 0 80px;
+  font-size: 11px;
+  color: var(--m-muted);
+}
+.m-keymap-code {
+  flex: 1;
+  font-family: var(--m-mono);
+  font-size: 11.5px;
+  color: var(--m-accent);
+}
+/* 12. 长难句 / 写作 / 导入 */
+.t-decks-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--m-line);
+}
+.t-decks-title {
+  font-family: var(--m-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--m-text);
+}
+.t-decks-select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-sm);
+}
+.t-sentence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.t-sentence-item {
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+  overflow: hidden;
+}
+.t-sentence-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.t-sentence-line.active { background: var(--m-accent-soft); }
+.t-sentence-en { font-size: 13px; color: var(--m-text); }
+.t-sentence-zh { font-size: 11.5px; color: var(--m-muted); }
+.t-sentence-break { padding: 0 12px 12px; }
+.t-sentence-meta { margin-top: 2px; font-size: 11px; color: var(--m-muted-2); }
+.t-sentence-parse { display: flex; flex-direction: column; gap: 6px; }
+.t-write-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.t-write-item {
+  padding: 10px 12px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+}
+.t-write-title { font-size: 13px; font-weight: 600; color: var(--m-text); }
+.t-write-desc { margin-top: 3px; font-size: 11.5px; color: var(--m-muted); }
+.t-import-textarea {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  font-family: var(--m-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  resize: vertical;
+}
+.t-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* 14. AI 助教聊天 */
+.t-aichat {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.t-aichat-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.t-aichat-msg {
+  display: flex;
+  flex-direction: column;
+  max-width: 82%;
+}
+.t-aichat-msg.user { align-self: flex-end; }
+.t-aichat-msg.assistant { align-self: flex-start; }
+.t-aichat-msg .bubble {
+  padding: 9px 12px;
+  border-radius: var(--m-radius-md);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.t-aichat-msg.user .bubble {
+  background: var(--m-accent);
+  color: var(--m-on-accent);
+  border-top-right-radius: var(--m-radius-xs);
+}
+.t-aichat-msg.assistant .bubble {
+  background: var(--m-card-2);
+  color: var(--m-text);
+  border-top-left-radius: var(--m-radius-xs);
+}
+.t-aichat-input {
+  display: flex;
+  gap: 8px;
+  padding: 10px 2px 2px;
+  border-top: 1px solid var(--m-line);
+}
+.t-aichat-input input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+}
+.t-aichat-input input:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+
+/* 15. 例句编辑（列表内联改/删） */
+.t-decks-example-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.t-decks-example .m-extra-actions {
+  margin-top: 4px;
+  justify-content: flex-end;
+}
+
+/* 16. 笔记页：对齐桌面 Notes 的树 + 卡片流 + 详情阅读 */
+.t-note-layout {
+  display: flex;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+}
+.t-note-tree {
+  flex: 0 0 190px;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--m-card);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  padding: 12px 10px;
+}
+.t-note-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.t-note-search {
+  padding: 0 0 10px;
+}
+.t-note-search input {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+}
+.t-note-search input:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+.t-note-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.t-note-card {
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-card);
+  box-shadow: var(--m-elevation-1);
+  cursor: pointer;
+}
+.t-note-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.t-note-pin {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--m-accent-soft);
+  border: 1px solid var(--m-accent-line);
+  color: var(--m-accent);
+  font-size: 10px;
+}
+.t-note-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--m-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-note-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--m-muted-2);
+}
+.note-snippet {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--m-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.note-snippet mark {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.t-note-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+.t-note-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.t-note-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+.m-btn.is-danger {
+  background: var(--m-danger-soft);
+  border-color: var(--m-danger-line);
+  color: var(--m-red);
+}
+
+/* 17. 写作页：对齐桌面 WritingPane 双视图 */
+.t-write-layout {
+  display: flex;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+}
+.t-write-layout .t-note-tree {
+  flex: 0 0 190px;
+}
+.t-write-detail {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.t-write-title-main {
+  flex: 1;
+  text-align: right;
+  font-family: var(--m-display);
+  font-size: 13px;
+  font-weight: 600;
+}
+.t-write-levels {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 10px;
+}
+.m-extra-btn.is-on {
+  background: var(--m-accent-soft);
+  border-color: var(--m-accent-line);
+  color: var(--m-accent);
+}
+.t-write-sentences {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.t-write-sentence {
+  padding: 10px 14px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+}
+.t-write-sentence-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--m-muted-2);
+}
+.t-write-en {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--m-text);
+}
+.t-write-zh {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--m-muted);
+}
+.t-write-tips {
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--m-muted-2);
+}
+
+/* 24. 写作跟打：对齐桌面图1 的分段控件/难度/显示开关/进度条/段落拆解卡 */
+.t-write-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+  overflow: hidden;
+}
+.t-write-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 10px;
+}
+.t-write-progress-label { font-size: 12px; color: var(--m-muted); }
+.t-write-progress-bar {
+  flex: 1;
+  min-width: 120px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--m-track);
+  overflow: hidden;
+}
+.t-write-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--m-accent);
+  transition: width var(--m-dur-3) var(--m-ease-out);
+}
+.t-write-display-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 10px;
+}
+.t-write-block { margin-bottom: 16px; }
+.t-write-block-head {
+  padding: 4px 10px;
+  margin-bottom: 8px;
+  border-left: 3px solid var(--m-accent);
+  border-radius: 0 var(--m-radius-sm) var(--m-radius-sm) 0;
+  background: var(--m-accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-text);
+}
+.t-write-no {
+  font-family: var(--m-display);
+  font-size: 11px;
+  color: var(--m-muted-2);
+}
+.w-shadow {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-bg-soft);
+  font-family: var(--m-mono);
+  font-size: 13px;
+  line-height: 2;
+}
+.w-char.ok { color: var(--m-accent); }
+.w-char.bad {
+  color: var(--m-red);
+  text-decoration: underline wavy;
+}
+.w-char.current {
+  background: var(--m-accent-soft);
+  border-radius: 3px;
+  color: var(--m-text);
+}
+.t-write-reveal {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px dashed var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+}
+
+/* 18. 长难句页：对齐桌面 SentenceTab 左列表右练习 */
+.t-sent-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+}
+.t-sent-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+.t-sent-list {
+  flex: 0 0 300px;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.t-sent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  text-align: left;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+  cursor: pointer;
+}
+.t-sent-item.is-on {
+  border-color: var(--m-accent-line);
+  background: var(--m-accent-soft);
+}
+.t-sent-item-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--m-text);
+}
+.t-sent-item-meta {
+  font-size: 11px;
+  color: var(--m-muted-2);
+}
+.t-sent-practice {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-card);
+}
+.t-sent-en {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--m-text);
+}
+.t-sb {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.t-sb-meta {
+  font-size: 10.5px;
+  color: var(--m-muted-2);
+}
+.t-sb-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.t-sb-err { color: var(--m-red); }
+.t-sb-run { align-self: flex-start; }
+.t-sent-input { margin-top: 0; }
+.t-sent-actions { display: flex; gap: 8px; }
+.t-sent-grade { font-size: 13px; color: var(--m-text); }
+.t-sent-grade b {
+  font-family: var(--m-display);
+  font-size: 18px;
+  color: var(--m-accent);
+}
+.t-sent-grade-err { color: var(--m-amber); }
+
+/* 19. 导入页：对齐桌面 ImportPane 的 AI 草稿预览链路 */
+.t-imp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--m-muted);
+}
+.t-imp-summary .is-done { color: var(--m-accent); }
+.t-imp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  max-height: 520px;
+  overflow-y: auto;
+}
+.t-imp-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+}
+.t-imp-draft.is-bad { border-color: var(--m-warning-line); }
+.t-imp-draft-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.t-imp-draft-no {
+  font-family: var(--m-display);
+  font-size: 11px;
+  color: var(--m-muted-2);
+}
+.t-imp-draft-issue {
+  font-size: 11px;
+  color: var(--m-amber);
+}
+.t-imp-draft-answer {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--m-muted);
+}
+.t-chip.is-warn {
+  background: var(--m-warning-soft);
+  border-color: var(--m-warning-line);
+  color: var(--m-amber);
+}
+
+/* 20. 词库页：对齐桌面 LibraryPane 词书网格 + 筛选列表 */
+.t-lib-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+  overflow: hidden;
+}
+.t-lib-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+.t-lib-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  text-align: left;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-card);
+  box-shadow: var(--m-elevation-1);
+  cursor: pointer;
+}
+.t-lib-cover {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--m-radius-md);
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  font-family: var(--m-display);
+  font-size: 16px;
+  font-weight: 700;
+}
+.t-lib-cover.is-starred { background: var(--m-warning-soft); color: var(--m-amber); }
+.t-lib-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.t-lib-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--m-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-lib-sub { font-size: 11.5px; color: var(--m-muted); }
+.t-lib-stats {
+  display: flex;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--m-muted-2);
+}
+.t-lib-stats b { color: var(--m-accent); font-family: var(--m-display); }
+.t-lib-arrow { flex: 0 0 auto; color: var(--m-muted-2); font-size: 18px; }
+.t-lib-filters {
+  display: flex;
+  gap: 8px;
+  padding: 0 0 10px;
+}
+.t-lib-filters select,
+.t-lib-filters input {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+}
+.t-lib-filters input { flex: 1; min-width: 0; }
+.t-lib-filters input:focus,
+.t-lib-filters select:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+.t-lib-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.t-lib-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+}
+.t-lib-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.t-lib-focus {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--m-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-lib-hint {
+  font-size: 11.5px;
+  color: var(--m-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-lib-row-side {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.t-lib-star {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+  background: var(--m-card);
+  color: var(--m-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.t-lib-star.is-on {
+  background: var(--m-warning-soft);
+  border-color: var(--m-warning-line);
+  color: var(--m-amber);
+}
+.t-lib-cat {
+  padding: 3px 6px;
+  font-size: 11.5px;
+  color: var(--m-text);
+  background: var(--m-card-2);
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+}
+.t-lib-state { font-size: 10.5px; color: var(--m-muted-2); }
+
+/* 21. 真题卷页：对齐桌面 PaperPane 阅读器与标记着色 */
+.t-ep-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+  overflow: hidden;
+}
+.t-ep-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.t-ep-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  text-align: left;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-card);
+  box-shadow: var(--m-elevation-1);
+  cursor: pointer;
+}
+.t-ep-card-kind {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: var(--m-radius-xs);
+  background: var(--m-sky-soft);
+  color: var(--m-sky);
+  font-family: var(--m-display);
+  font-size: 10px;
+  font-weight: 700;
+}
+.t-ep-card-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.t-ep-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--m-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-ep-card-sub { font-size: 11px; color: var(--m-muted-2); }
+.t-ep-arrow { flex: 0 0 auto; color: var(--m-muted-2); font-size: 18px; }
+.t-ep-reader {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-card);
+}
+.t-ep-para {
+  margin: 0;
+  font-size: 14px;
+  line-height: 2;
+  color: var(--m-text);
+}
+.t-ep-heading {
+  margin: 6px 0 0;
+  font-family: var(--m-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--m-text);
+}
+.t-ep-mark {
+  padding: 0 2px;
+  border: none;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+  background: var(--m-neutral-soft);
+}
+.t-ep-mark.is-new { background: var(--m-danger-soft); border-bottom: 2px solid var(--m-red); }
+.t-ep-mark.is-rare { background: var(--m-warning-soft); border-bottom: 2px solid var(--m-amber); }
+.t-ep-mark.is-writing { background: var(--m-accent-soft); border-bottom: 2px solid var(--m-accent); }
+.t-ep-mark-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-top: 10px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card-2);
+}
+.t-ep-mark-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--m-text);
+}
+.t-ep-mark-note { font-size: 11.5px; color: var(--m-muted); }
+
+/* 22. 英语错词本：对齐桌面 WrongPane 分组列表 */
+.t-ew-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+  overflow: hidden;
+}
+.t-ew-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--m-line);
+  border-radius: var(--m-radius-md);
+  background: var(--m-card);
+}
+.t-ew-count {
+  flex: 0 0 auto;
+  font-family: var(--m-display);
+  font-size: 12px;
+  color: var(--m-red);
+}
+.t-ew-side {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.t-ew-reset {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--m-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.t-ew-reset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 23. 小测页：对齐桌面 QuizPane 翻译小测 */
+.t-quiz-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 10px;
+  overflow: hidden;
+}
+.t-quiz-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 460px;
+}
+.t-quiz-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--m-muted);
+}
+.t-quiz-coverage b { color: var(--m-accent); font-family: var(--m-display); }
+.t-quiz-count {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--m-text);
+}
+.t-quiz-count select {
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+}
+.t-quiz-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 620px;
+}
+.t-quiz-prompt {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--m-text);
+  line-height: 1.6;
+}
+.t-quiz-example {
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--m-muted);
+}
+.t-quiz-blank {
+  padding: 0 2px;
+  border-bottom: 2px solid var(--m-accent);
+  color: var(--m-accent);
+  font-family: var(--m-mono);
+}
+.t-quiz-input { margin-top: 0; }
+.t-quiz-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--m-radius-md);
+  font-size: 13px;
+}
+.t-quiz-result.is-correct {
+  background: var(--m-success-soft);
+  color: var(--m-accent);
+}
+.t-quiz-result.is-wrong {
+  background: var(--m-danger-soft);
+  color: var(--m-red);
+}
+.t-quiz-result b { font-family: var(--m-display); font-size: 15px; }
+.t-quiz-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.t-quiz-score {
+  font-family: var(--m-display);
+  color: var(--m-accent);
+}
+.t-quiz-score b { font-size: 44px; }
+.t-quiz-score span { font-size: 20px; color: var(--m-muted); }
+.t-quiz-meta {
+  display: flex;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--m-muted);
+}
+
+/* 25. 小测组题配置：对齐桌面配置卡（题量数字框/词库多选/分类多选/类型 radio） */
+.t-quiz-form { margin-bottom: 18px; }
+.t-quiz-form-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.t-quiz-form-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-muted-2);
+  letter-spacing: 0.04em;
+  margin-bottom: 8px;
+}
+.t-quiz-form-row .t-quiz-form-label { margin-bottom: 0; }
+.t-quiz-form-row input[type='number'] {
+  width: 90px;
+  padding: 8px 12px;
+  font-size: 15px;
+  font-family: var(--m-display);
+  color: var(--m-text);
+  background: var(--m-card);
+  border: 1px solid var(--m-line-strong);
+  border-radius: var(--m-radius-sm);
+  outline: none;
+}
+.t-quiz-form-row input[type='number']:focus {
+  border-color: var(--m-accent);
+  box-shadow: var(--m-focus-ring);
+}
+.t-quiz-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.t-quiz-chip {
+  padding: 6px 14px;
+  border: 1px solid var(--m-line-strong);
+  border-radius: 999px;
+  background: var(--m-card);
+  color: var(--m-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all var(--m-dur-2) var(--m-ease-out);
+}
+.t-quiz-chip.is-on {
+  background: var(--m-accent-soft);
+  border-color: var(--m-accent-line);
+  color: var(--m-accent);
+  font-weight: 600;
+}
+.t-quiz-chip.is-radio.is-on::before {
+  content: '● ';
+  color: var(--m-accent);
+}
+
+/* 26. 二级导航徽标（英语错词本计数） */
+.t-english-tab {
+  position: relative;
+}
+.t-english-tab .t-english-badge {
+  position: absolute;
+  top: -2px;
+  right: 4px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--m-red);
+  color: #fff;
+  font-size: 9px;
+  line-height: 15px;
+  text-align: center;
+  font-weight: 700;
+}
+
+/* 27. rail-foot：英语工作区今日统计条（对齐桌面 tw-rail-foot） */
+.t-rail-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--m-line);
+  background: var(--m-bg-soft);
+  font-size: 11px;
+  color: var(--m-muted);
+}
+.t-rail-foot b { color: var(--m-text); font-family: var(--m-display); }
+.t-rail-foot-progress {
+  flex: 0 0 90px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--m-track);
+  overflow: hidden;
+}
+.t-rail-foot-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--m-accent);
+  transition: width var(--m-dur-3) var(--m-ease-out);
+}
+.t-rail-foot .m-extra-btn {
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+/* 13. 英语学习二级导航 */
+.t-english {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.t-english-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--m-line);
+  background: var(--m-bg-soft);
+}
+.t-english-tab {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--m-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.t-english-tab.active {
+  background: var(--m-accent-soft);
+  border-color: var(--m-accent-line);
+  color: var(--m-accent);
+  font-weight: 600;
+}
+.t-english-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* 单词页三栏高度约束：.t-english-body 是块级滚动容器，
+   .t-decks-wrap 的 flex:1/min-height:0 在其中失效，会被内容撑开数万像素
+   并被 scrollIntoView 连带滚动，导致卡片与列表整体错位。
+   显式 height:100% 恢复高度链：三栏各自内部滚动，页面不再整体滚动。 */
+.t-english-body > .t-decks-wrap {
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}

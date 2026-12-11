@@ -22,6 +22,11 @@ const DIFFICULTIES = [
   { value: 1, label: "入门" }, { value: 2, label: "简单" }, { value: 3, label: "中等" },
   { value: 4, label: "较难" }, { value: 5, label: "困难" },
 ];
+const ENGLISH_Q_TYPES = [
+  { key: "cloze", name: "完形填空" },
+  { key: "fill", name: "单词填空" },
+  { key: "reading", name: "阅读理解" },
+];
 const PROGRESS_PHASES = [
   { min: 0, max: 8, text: "校验配置" },
   { min: 8, max: 18, text: "组装出卷参数" },
@@ -105,6 +110,9 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
       difficulty: 3,
       count: 10,
       customPrompt: "",
+      englishUseBank: false,
+      englishDeck: "",
+      englishQType: "cloze",
     };
     // 去设置配置 AI 后回到本页，保留已经选好的出卷参数
     try {
@@ -130,6 +138,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
   const [editingPaperId, setEditingPaperId] = useState("");
   const [editingTitle, setEditingTitle] = useState("");
   const [actionBusy, setActionBusy] = useState("");
+  const [englishDecks, setEnglishDecks] = useState([]);
   const { toast: showToast, confirm: showConfirm } = useDialog();
   const progressTimerRef = useRef(null);
   const startedAtRef = useRef(0);
@@ -166,6 +175,18 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
 
   useEffect(() => {
     return () => stopProgressTicker();
+  }, []);
+
+  // 英语词库列表：插件未启用时接口不存在，静默跳过。
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const decks = await window.openexam?.translationReview?.listDecks?.();
+        if (alive && Array.isArray(decks)) setEnglishDecks(decks);
+      } catch { /* 英语插件未启用 */ }
+    })();
+    return () => { alive = false; };
   }, []);
 
   useEffect(() => {
@@ -475,24 +496,24 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
   const elapsedText = `${Math.floor(elapsedSec / 60)}分${String(elapsedSec % 60).padStart(2, "0")}秒`;
 
   return (
-    <section className="main-panel module-page" style={{ padding: "0 20px", gap: 20, overflow: "auto" }}>
-      <header style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 16 }}>
+    <section className="main-panel module-page ai-generate-page">
+      <header className="ai-generate-head">
         <div className="breadcrumb" style={{ margin: 0 }}>AI 出卷 &gt; 智能生成</div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, borderBottom: "1px solid var(--line)", paddingBottom: 16 }}>
-          <div style={{ width: 28, height: 28, borderRadius: 8, background: "var(--accent-soft-bg)", display: "grid", placeItems: "center", color: "var(--accent)" }}>
+        <div className="ai-generate-title-row">
+          <div className="ai-generate-mark">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           </div>
-          <h2 style={{ fontSize: 17, fontWeight: 600, letterSpacing: "-0.3px", margin: 0 }}>AI 智能出卷</h2>
+          <h2 className="page-heading">AI 智能出卷</h2>
           {!isRoleConfigured("teacher") && (
-            <div style={{ fontSize: 11, color: "var(--warning)", marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 10px", background: "var(--warning-soft)", borderRadius: 20 }}>
+            <div className="ai-generate-warn">
+              <span className="ai-generate-warn-pill">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
                 AI 未配置
               </span>
               <button
                 type="button"
                 onClick={() => onOpenSettings?.()}
-                style={{ padding: "5px 11px", borderRadius: 8, border: "1px solid var(--warning-border)", background: "var(--surface)", color: "var(--warning)", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                className="ai-generate-warn-btn"
               >
                 去配置 AI
               </button>
@@ -501,15 +522,15 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
         </div>
       </header>
 
-      <div style={{ display: "grid", gridTemplateColumns: "260px 1fr", gap: 32, flex: 1, minHeight: 0, paddingBottom: 20 }}>
+      <div className="ai-generate-body">
         {/* Config Panel */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20, paddingRight: 20, borderRight: "1px solid var(--line)" }}>
-          <h3 style={{ fontSize: 13, fontWeight: 600 }}>出卷配置</h3>
+        <div className="ai-generate-config">
+          <h3 className="ai-generate-section-title">出卷配置</h3>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="ai-generate-fields">
             <div>
-              <label style={{ display: "block", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 8 }}>训练方向</label>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <label className="ai-generate-label">训练方向</label>
+              <div className="ai-generate-chips">
                 {FOCUS_PRESETS.map((item) => (
                   <button
                     key={item.key}
@@ -519,15 +540,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                         return { ...prev, focus: item.key, category: nextCategory };
                       });
                     }}
-                    style={{
-                      fontSize: 11,
-                      padding: "4px 10px",
-                      borderRadius: 14,
-                      cursor: "pointer",
-                      border: config.focus === item.key ? "1px solid var(--accent)" : "1px solid var(--line)",
-                      background: config.focus === item.key ? "var(--accent-soft-bg)" : "transparent",
-                      color: config.focus === item.key ? "var(--accent)" : "var(--muted)",
-                    }}
+                    className={`ai-generate-chip${config.focus === item.key ? " is-active" : ""}`}
                   >
                     {item.name}
                   </button>
@@ -538,27 +551,19 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                   value={config.customFocusName}
                   onChange={(e) => setConfig((prev) => ({ ...prev, customFocusName: e.target.value }))}
                   placeholder="输入训练方向，例如：公文写作、算法基础"
-                  style={{ width: "100%", marginTop: 8, padding: "7px 9px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--text)", fontSize: 11 }}
+                  className="ai-generate-input"
                 />
               )}
             </div>
 
             <div>
-              <label style={{ display: "block", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 8 }}>组卷模式</label>
-              <div style={{ display: "flex", gap: 6 }}>
+              <label className="ai-generate-label">组卷模式</label>
+              <div className="ai-generate-chips">
                 {[{ key: "single", name: "专项" }, { key: "mixed", name: "综合组卷" }].map((item) => (
                   <button
                     key={item.key}
                     onClick={() => setConfig((prev) => ({ ...prev, mode: item.key }))}
-                    style={{
-                      fontSize: 11,
-                      padding: "5px 10px",
-                      borderRadius: 8,
-                      cursor: "pointer",
-                      border: config.mode === item.key ? "1px solid var(--accent)" : "1px solid var(--line)",
-                      background: config.mode === item.key ? "var(--accent-soft-bg)" : "transparent",
-                      color: config.mode === item.key ? "var(--accent)" : "var(--muted)",
-                    }}
+                    className={`ai-generate-chip${config.mode === item.key ? " is-active" : ""}`}
                   >
                     {item.name}
                   </button>
@@ -567,10 +572,10 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
             </div>
 
             <div>
-              <label style={{ display: "block", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 8 }}>
+              <label className="ai-generate-label">
                 {config.mode === "mixed" ? "综合题型覆盖" : "题目分类"}
               </label>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <div className="ai-generate-chips">
                 {CATEGORIES.map((item) => {
                   const active = config.mode === "mixed"
                     ? config.mixedCategories.includes(item.key)
@@ -585,15 +590,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                           setConfig((prev) => ({ ...prev, category: item.key }));
                         }
                       }}
-                      style={{
-                        fontSize: 11,
-                        padding: "4px 10px",
-                        borderRadius: 16,
-                        cursor: "pointer",
-                        border: active ? "1px solid var(--accent)" : "1px solid var(--line)",
-                        background: active ? "var(--accent-soft-bg)" : "transparent",
-                        color: active ? "var(--accent)" : "var(--muted)",
-                      }}
+                      className={`ai-generate-chip${active ? " is-active" : ""}`}
                     >
                       {item.name}
                     </button>
@@ -602,22 +599,73 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
               </div>
             </div>
 
+            {(config.mode === "mixed" ? config.mixedCategories.includes("english") : config.category === "english") && (
+              <div className="ai-generate-checkbox-card">
+                <label className="ai-generate-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={config.englishUseBank}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, englishUseBank: e.target.checked, category: prev.mode === "single" ? "english" : prev.category }))}
+                  />
+                  使用英语词库出题（完形 / 填空 / 阅读）
+                </label>
+                {config.englishUseBank && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
+                    <div>
+                      <label className="ai-generate-label">选择词库</label>
+                      <div className="ai-generate-chips">
+                        <button
+                          type="button"
+                          onClick={() => setConfig((prev) => ({ ...prev, englishDeck: "" }))}
+                          className={`ai-generate-chip${!config.englishDeck ? " is-active" : ""}`}
+                        >
+                          全部词库
+                        </button>
+                        {englishDecks.map((deck) => (
+                          <button
+                            key={deck.id}
+                            type="button"
+                            onClick={() => setConfig((prev) => ({ ...prev, englishDeck: deck.name }))}
+                            className={`ai-generate-chip${config.englishDeck === deck.name ? " is-active" : ""}`}
+                          >
+                            {deck.name}
+                          </button>
+                        ))}
+                      </div>
+                      {!englishDecks.length && (
+                        <div className="ai-generate-range-scale" style={{ marginTop: 6 }}>
+                          <span>未检测到英语词库，请先在英语学习插件中建库并导入单词。</span>
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <label className="ai-generate-label">题型</label>
+                      <div className="ai-generate-chips">
+                        {ENGLISH_Q_TYPES.map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => setConfig((prev) => ({ ...prev, englishQType: item.key }))}
+                            className={`ai-generate-chip${config.englishQType === item.key ? " is-active" : ""}`}
+                          >
+                            {item.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
-              <label style={{ display: "block", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 8 }}>解析风格</label>
-              <div style={{ display: "flex", gap: 6 }}>
+              <label className="ai-generate-label">解析风格</label>
+              <div className="ai-generate-chips">
                 {ANALYSIS_MODES.map((item) => (
                   <button
                     key={item.key}
                     onClick={() => setConfig((prev) => ({ ...prev, analysisMode: item.key }))}
-                    style={{
-                      fontSize: 11,
-                      padding: "5px 10px",
-                      borderRadius: 8,
-                      cursor: "pointer",
-                      border: config.analysisMode === item.key ? "1px solid var(--accent)" : "1px solid var(--line)",
-                      background: config.analysisMode === item.key ? "var(--accent-soft-bg)" : "transparent",
-                      color: config.analysisMode === item.key ? "var(--accent)" : "var(--muted)",
-                    }}
+                    className={`ai-generate-chip${config.analysisMode === item.key ? " is-active" : ""}`}
                   >
                     {item.name}
                   </button>
@@ -625,8 +673,8 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
               </div>
             </div>
 
-            <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 8 }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text)", cursor: "pointer" }}>
+            <div className="ai-generate-checkbox-card">
+              <label className="ai-generate-checkbox-row">
                 <input
                   type="checkbox"
                   checked={config.includeCurrentAffairs}
@@ -635,43 +683,33 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                 联动时政热点（AI 优先联网检索）
               </label>
               {config.includeCurrentAffairs && (
-                <div style={{ display: "grid", gridTemplateColumns: "64px 1fr", gap: 6 }}>
+                <div className="ai-generate-checkbox-grid">
                   <input
                     type="number"
                     min="7"
                     max="180"
                     value={config.currentAffairsDays}
                     onChange={(e) => setConfig((prev) => ({ ...prev, currentAffairsDays: Math.max(7, Math.min(180, Number(e.target.value) || 30)) }))}
-                    style={{ width: "100%", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--text)", fontSize: 11 }}
+                    className="ai-generate-input"
                   />
                   <input
                     value={config.currentAffairsKeywords}
                     onChange={(e) => setConfig((prev) => ({ ...prev, currentAffairsKeywords: e.target.value }))}
                     placeholder="关键词，如：人工智能 + 两会 + 数字经济"
-                    style={{ width: "100%", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--text)", fontSize: 11 }}
+                    className="ai-generate-input"
                   />
                 </div>
               )}
             </div>
 
             <div>
-              <label style={{ display: "block", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 8 }}>难度层级</label>
-              <div style={{ display: "flex", gap: 4 }}>
+              <label className="ai-generate-label">难度层级</label>
+              <div className="ai-generate-chips">
                 {DIFFICULTIES.map((item) => (
                   <button
                     key={item.value}
                     onClick={() => setConfig((prev) => ({ ...prev, difficulty: item.value }))}
-                    style={{
-                      fontSize: 11,
-                      padding: "4px 0",
-                      flex: 1,
-                      borderRadius: 6,
-                      cursor: "pointer",
-                      border: config.difficulty === item.value ? "1px solid var(--accent)" : "1px solid var(--line)",
-                      background: config.difficulty === item.value ? "var(--surface-soft)" : "transparent",
-                      color: config.difficulty === item.value ? "var(--accent)" : "var(--muted)",
-                      fontWeight: config.difficulty === item.value ? 600 : 500,
-                    }}
+                    className={`ai-generate-chip is-flex${config.difficulty === item.value ? " is-active" : ""}`}
                   >
                     {item.label}
                   </button>
@@ -680,9 +718,9 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
             </div>
 
             <div>
-              <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 8 }}>
+              <label className="ai-generate-label-row">
                 <span>生成题数</span>
-                <span style={{ fontSize: 13, fontWeight: 700, color: "var(--accent)" }}>{config.count} 题</span>
+                <span className="ai-generate-value">{config.count} 题</span>
               </label>
               <input
                 type="range"
@@ -691,62 +729,41 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                 step="5"
                 value={config.count}
                 onChange={(e) => setConfig((prev) => ({ ...prev, count: +e.target.value }))}
-                style={{ width: "100%", accentColor: "var(--accent)", cursor: "pointer" }}
+                className="ai-generate-range"
               />
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--muted)", marginTop: 4 }}>
+              <div className="ai-generate-range-scale">
                 <span>5</span>
                 <span>50</span>
               </div>
             </div>
 
             <div>
-              <label style={{ display: "block", fontSize: 11, fontWeight: 500, color: "var(--text)", marginBottom: 6 }}>附加要求 (可选)</label>
+              <label className="ai-generate-label">附加要求 (可选)</label>
               <textarea
                 value={config.customPrompt}
                 onChange={(e) => setConfig((prev) => ({ ...prev, customPrompt: e.target.value }))}
                 placeholder="例如：重点覆盖成语辨析，增加计算机网络和操作系统题。"
                 rows={3}
-                style={{
-                  width: "100%",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--line)",
-                  background: "var(--surface)",
-                  color: "var(--text)",
-                  fontSize: 11,
-                  resize: "none",
-                  fontFamily: "inherit",
-                  outline: "none",
-                  transition: "border-color 0.2s",
-                }}
-                onFocus={(e) => { e.target.style.borderColor = "var(--accent)"; }}
-                onBlur={(e) => { e.target.style.borderColor = "var(--line)"; }}
+                className="ai-generate-input ai-generate-textarea"
               />
             </div>
           </div>
 
-          {error && <div style={{ padding: "6px 10px", borderRadius: 6, background: "var(--danger-soft)", color: "var(--danger)", fontSize: 10, display: "flex", gap: 4, alignItems: "flex-start" }}>
+          {error && <div className="ai-generate-error">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 1 }}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             <span style={{ lineHeight: 1.4 }}>{error}</span>
           </div>}
 
           {!generating ? (
-            <button onClick={handleGenerate}
-              style={{ 
-                marginTop: "auto", padding: "10px 0", borderRadius: 6, border: "none",
-                background: "var(--accent)", color: "#fff", fontSize: 13, fontWeight: 600, cursor: "pointer",
-                width: "100%", transition: "all 0.2s", boxShadow: "0 10px 20px rgba(15,23,42,0.08)"
-              }}>
+            <button onClick={handleGenerate} className="ai-generate-submit">
               开始生成试卷
             </button>
           ) : (
-            <div style={{ marginTop: "auto", display: "grid", gridTemplateColumns: "1fr 92px", gap: 8 }}>
-              <button disabled
-                style={{ padding: "10px 0", borderRadius: 6, border: "1px solid var(--line)", background: "var(--surface-soft)", color: "var(--muted)", fontSize: 13, fontWeight: 600, cursor: "wait" }}>
+            <div className="ai-generate-submit-row">
+              <button disabled className="ai-generate-submit is-loading">
                 生成中... {Math.round(progress)}%
               </button>
-              <button onClick={handleCancelGenerate}
-                style={{ padding: "10px 0", borderRadius: 6, border: "1px solid var(--danger-border)", background: "var(--danger-soft)", color: "var(--danger)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+              <button onClick={handleCancelGenerate} className="ai-generate-cancel">
                 取消生成
               </button>
             </div>
@@ -754,21 +771,12 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
         </div>
 
         {/* Preview Panel */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 16, overflow: "hidden" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <h3 style={{ fontSize: 13, fontWeight: 600 }}>生成预览</h3>
+        <div className="ai-generate-preview">
+          <div className="ai-generate-preview-head">
+            <h3 className="ai-generate-section-title">生成预览</h3>
             <button
               onClick={handleToggleHistory}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid var(--line)",
-                background: showHistory ? "var(--accent-soft-bg)" : "var(--surface)",
-                color: showHistory ? "var(--accent)" : "var(--text)",
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
+              className={`ai-generate-history-btn${showHistory ? " is-active" : ""}`}
             >
               已保存
             </button>

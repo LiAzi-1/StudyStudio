@@ -1,0 +1,90 @@
+/* 移动端写作适配：复用桌面 writing-pane.css 的全部组件样式，
+   这里只负责两件事——把桌面主题变量映射到移动端 --m-* 令牌，以及窄屏/触屏布局。 */
+
+.wp-page.wp-mobile {
+  --text: var(--m-text);
+  --muted: var(--m-muted);
+  --line: var(--m-line);
+  --surface: var(--m-card);
+  --surface-soft: var(--m-card-2);
+  --surface-elevated: var(--m-card);
+  --accent: var(--m-accent);
+  --accent-strong: var(--m-accent);
+  --accent-soft-bg: var(--m-accent-soft);
+  --accent-border-soft: rgba(63, 221, 154, .38);
+  --danger: var(--m-red);
+  --danger-soft: rgba(233, 138, 138, .14);
+  --font-ui: var(--m-sans);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --elevated-shadow: 0 18px 40px rgba(0, 0, 0, .35);
+  --wp-zh: var(--m-muted);
+  --wp-tip: var(--m-muted-2);
+
+  height: 100%;
+  min-height: 0;
+  padding: 14px 16px 40px;
+  color: var(--m-text);
+  font-family: var(--m-sans);
+}
+
+.wp-page.wp-mobile .wp-head h2 { font-size: 21px; }
+.wp-page.wp-mobile .wp-head p { font-size: 12px; }
+.wp-page.wp-mobile .wp-head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wp-page.wp-mobile .wp-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.wp-page.wp-mobile .wp-tabs { flex-wrap: wrap; gap: 8px; }
+.wp-page.wp-mobile .wp-select { max-width: 100%; }
+
+/* 句子行：窄屏压缩左侧序号栏，正文优先 */
+.wp-page.wp-mobile .wp-sent { grid-template-columns: 62px minmax(0, 1fr); column-gap: 10px; padding: 12px 0; }
+.wp-page.wp-mobile .wp-para { padding: 12px 14px 4px 14px; border-radius: 13px; }
+.wp-page.wp-mobile .wp-en { font-size: 16px; line-height: 1.8; }
+.wp-page.wp-mobile .wp-zh { font-size: 12.5px; }
+.wp-page.wp-mobile .wp-sent-tag { font-size: 10px; }
+.wp-page.wp-mobile .wp-essay-tools { gap: 8px; padding: 9px 11px; }
+.wp-page.wp-mobile .wp-practice-foot { flex-wrap: wrap; gap: 8px; }
+.wp-page.wp-mobile .wp-practice-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* 手机端外壳：写作整页占据剩余高度，内部自行滚动 */
+.m-app-studio { height: 100dvh; display: flex; flex-direction: column; }
+.m-app-studio .m-studio-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-app-studio .m-studio-body > .wp-page { flex: 1; }
+
+/* 触屏输入：保留一个真实可聚焦的输入框来唤起虚拟键盘，判定逻辑与桌面键盘一致 */
+.wp-page.wp-mobile .wp-touch-input {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--accent-border-soft);
+  border-radius: 10px;
+  background: var(--m-card-2);
+  color: var(--m-text);
+  font-size: 14px;
+  font-family: var(--font-mono);
+  letter-spacing: 2px;
+  outline: none;
+}
+.wp-page.wp-mobile .wp-touch-input:focus { border-color: var(--m-accent); box-shadow: 0 0 0 3px var(--m-accent-soft); }
+.wp-page.wp-mobile .wp-touch-input::placeholder { color: var(--m-muted-2); letter-spacing: 0; font-family: var(--m-sans); font-size: 12px; }
+
+/* 选词标记浮条：避免在小屏上超出右边界 */
+.wp-page.wp-mobile .wp-selbar { max-width: calc(100vw - 24px); flex-wrap: wrap; }
+
+/* 挖空侧栏：平板竖屏/手机一律放到正文之后，不再挤压正文 */
+@media (max-width: 1100px) {
+  .wp-page.wp-mobile.has-slot-rail { display: block; }
+  .wp-page.wp-mobile.has-slot-rail > .wp-essay-side {
+    position: static;
+    max-height: none;
+    margin: 14px 0 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .wp-page.wp-mobile { padding: 12px 12px 36px; }
+  .wp-page.wp-mobile .wp-grid { grid-template-columns: 1fr; }
+  .wp-page.wp-mobile .wp-sent { grid-template-columns: 46px minmax(0, 1fr); column-gap: 8px; }
+  .wp-page.wp-mobile .wp-en { font-size: 15px; }
+  .wp-page.wp-mobile .wp-head { gap: 10px; }
+  .wp-page.wp-mobile .wp-modal { width: 100%; }
+  .wp-page.wp-mobile .wp-import-row { flex-wrap: wrap; }
+}

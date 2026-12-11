@@ -89,6 +89,7 @@ export default function Today({
   onOpenDailyReview,
   onOpenImport,
   onOpenMaterials,
+  onOpenEnglishReview,
 }) {
   const dialog = useDialog();
   const [daily, setDaily] = useState(null);
@@ -98,6 +99,7 @@ export default function Today({
   const [draftTitle, setDraftTitle] = useState("");
   const [managing, setManaging] = useState(false);
   const [reviewQueue, setReviewQueue] = useState({ total: 0, groups: [] });
+  const [englishStats, setEnglishStats] = useState(null);
   const [dailyPractice, setDailyPractice] = useState({ set: null, subjects: [], record: null });
   const [dailyCategory, setDailyCategory] = useState("");
   const [startingDaily, setStartingDaily] = useState(false);
@@ -106,16 +108,18 @@ export default function Today({
     if (!window.openexam?.todo) return;
     const safe = (promise) => Promise.resolve(promise).catch(() => null);
     try {
-      const [data, streakData, reviewData, dailyData] = await Promise.all([
+      const [data, streakData, reviewData, dailyData, englishData] = await Promise.all([
         window.openexam.todo.getDaily(),
         window.openexam.todo.getStreak(30),
         safe(window.openexam.review?.getTodayQueue?.()),
         safe(window.openexam.dailyPractice?.getToday?.()),
+        safe(window.openexam.translationReview?.getStats?.()),
       ]);
       setDaily(data);
       setStreak(streakData?.streak || 0);
       if (reviewData) setReviewQueue(reviewData);
       if (dailyData) setDailyPractice(dailyData);
+      if (englishData) setEnglishStats(englishData);
     } catch (error) {
       console.error("加载今日待办失败:", error);
     } finally {
@@ -138,6 +142,7 @@ export default function Today({
 
   const reviewGroups = reviewQueue?.groups || [];
   const reviewTotal = Number(reviewQueue?.total) || 0;
+  const englishDue = Number(englishStats?.dueCount) || 0;
   const dailySet = dailyPractice?.set || null;
   const dailySubjects = dailyPractice?.subjects || [];
   const dailyRecord = dailyPractice?.record || null;
@@ -272,10 +277,10 @@ export default function Today({
               <span className="today-quick-kicker">复习</span>
               <h2 className="today-quick-title">今天该复习</h2>
             </div>
-            <span className={`today-quick-badge${reviewTotal ? " is-due" : ""}`}>{reviewTotal} 道</span>
+            <span className={`today-quick-badge${reviewTotal || englishDue ? " is-due" : ""}`}>{reviewTotal + englishDue} 道</span>
           </div>
 
-          {reviewGroups.length > 0 ? (
+          {reviewGroups.length > 0 || englishDue > 0 ? (
             <div className="today-review-groups">
               {reviewGroups.map((group) => (
                 <button
@@ -290,6 +295,18 @@ export default function Today({
                   <span className="today-review-go">开始 →</span>
                 </button>
               ))}
+              {englishDue > 0 && (
+                <button
+                  type="button"
+                  className="today-review-row"
+                  onClick={() => onOpenEnglishReview?.("review")}
+                >
+                  <span className="today-review-dot" style={{ background: subjectColor("english") }} />
+                  <span className="today-review-label">英语词库复习</span>
+                  <span className="today-review-count">{englishDue} 张</span>
+                  <span className="today-review-go">开始 →</span>
+                </button>
+              )}
             </div>
           ) : (
             <p className="today-quick-empty">今天没有到期的复习，按 1 / 2 / 4 / 7 / 15 / 30 天的节奏推进。</p>

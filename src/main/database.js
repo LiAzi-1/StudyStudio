@@ -16,6 +16,8 @@ const {
 } = require('../shared/textbookFormat');
 const achievementCatalog = require('../shared/achievementCatalog.json');
 const studyPlan = require('./studyPlan.js');
+const backupSchema = require('./backupSchema.js');
+const settingsSecrets = require('./settingsSecrets.js');
 
 let db = null;
 
@@ -249,8 +251,11 @@ function ensurePracticeRecordsSchema() {
 function ensurePracticeRecordsMetaColumn() {
   const columns = db.pragma('table_info(practice_records)');
   if (!Array.isArray(columns) || !columns.length) return;
-  if (columns.some((column) => column.name === 'meta')) return;
-  db.exec('ALTER TABLE practice_records ADD COLUMN meta TEXT');
+  if (!columns.some((column) => column.name === 'meta')) {
+    db.exec('ALTER TABLE practice_records ADD COLUMN meta TEXT');
+  }
+  // 历史列表按开始时间倒序分页，走索引避免全表排序
+  db.exec('CREATE INDEX IF NOT EXISTS idx_practice_records_start_time ON practice_records(start_time DESC)');
 }
 
 function ensureWrongQuestionsSchema() {
@@ -431,22 +436,83 @@ function openDatabaseWithRecovery(dbPath) {
   try {
     return openDatabaseFile(dbPath);
   } catch (error) {
-    console.warn('[DB] 主库 WAL 初始化失败，尝试清理上次中断留下的 WAL/SHM 后重试:', error?.message || error);
-    for (const suffix of ['-wal', '-shm']) {
+    console.warn('[DB] 主库 WAL 初始化失败，进入分阶段恢复（不直接删除 WAL）:', error?.message || error);
+    const report = { at: new Date().toISOString(), error: String(error?.message || error), steps: [] };
+
+    // 第一步：只读探测 + checkpoint。能回放就说明 WAL 没坏，直接重开。
+    try {
+      const probe = new Database(dbPath, { readonly: true });
       try {
-        fs.rmSync(`${dbPath}${suffix}`, { force: true });
-      } catch (cleanupError) {
-        console.warn(`[DB] 清理 ${suffix} 失败:`, cleanupError?.message || cleanupError);
+        probe.pragma('wal_checkpoint(TRUNCATE)');
+      } finally {
+        probe.close();
       }
+      report.steps.push('readonly-checkpoint-ok');
+      const recovered = openDatabaseFile(dbPath);
+      recordWalRecovery(recovered, report);
+      return recovered;
+    } catch (probeError) {
+      report.steps.push(`readonly-checkpoint-failed:${probeError?.message || probeError}`);
     }
-    return openDatabaseFile(dbPath);
+
+    // 第二步：把 WAL/SHM 重命名为 .bak.<时间戳>，确认可回放前绝不删除。
+    const backups = [];
+    ['-wal', '-shm'].forEach((suffix) => {
+      const source = `${dbPath}${suffix}`;
+      const target = `${source}.bak.${Date.now()}`;
+      try {
+        if (fs.existsSync(source)) {
+          fs.renameSync(source, target);
+          backups.push(target);
+        }
+      } catch (renameError) {
+        report.steps.push(`rename-${suffix}-failed:${renameError?.message || renameError}`);
+      }
+    });
+    report.steps.push(`renamed:${backups.join('|') || 'none'}`);
+
+    try {
+      const recovered = openDatabaseFile(dbPath);
+      report.steps.push('reopen-ok');
+      recordWalRecovery(recovered, report);
+      return recovered;
+    } catch (reopenError) {
+      report.steps.push(`reopen-failed:${reopenError?.message || reopenError}`);
+      console.error('[DB] WAL 分阶段恢复仍失败，已保留备份文件:', backups.join(' | ') || '无');
+      recordWalRecovery(null, report);
+      throw error;
+    }
+  }
+}
+
+/** WAL 恢复报告写入 app_settings（最多保留 5 次），便于事后核对数据是否受影响 */
+function recordWalRecovery(conn, report) {
+  if (!conn) {
+    console.warn('[DB] WAL 恢复报告（未落库）:', JSON.stringify(report));
+    return;
+  }
+  try {
+    const row = conn.prepare("SELECT value FROM app_settings WHERE key = 'wal_recovery_report'").get();
+    let history = [];
+    if (row?.value) {
+      try { history = JSON.parse(row.value); } catch { history = []; }
+    }
+    if (!Array.isArray(history)) history = [];
+    history.unshift(report);
+    conn.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('wal_recovery_report', ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+    `).run(JSON.stringify(history.slice(0, 5)));
+  } catch (error) {
+    console.warn('[DB] 写入 WAL 恢复报告失败（不影响启动）:', error?.message || error);
   }
 }
 
 // 初始化数据库
-function initDatabase() {
-  const userDataPath = app.getPath('userData');
-  const dbPath = path.join(userDataPath, 'openexam.db');
+function initDatabase(dbPathOverride, options = {}) {
+  const userDataPath = dbPathOverride ? path.dirname(dbPathOverride) : app.getPath('userData');
+  const dbPath = dbPathOverride || path.join(userDataPath, 'openexam.db');
 
   fs.mkdirSync(userDataPath, { recursive: true });
 
@@ -568,6 +634,7 @@ function initDatabase() {
       question_id TEXT NOT NULL,
       plugin_id TEXT NOT NULL,
       subject_id TEXT,
+      session_id TEXT,
       analysis_json TEXT,
       ir_json TEXT,
       result_json TEXT,
@@ -646,6 +713,15 @@ function initDatabase() {
     console.error('题库教材格式迁移失败:', error);
   }
 
+  // 幂等数据迁移：旧库 JSON 字段归一 / 科目回填 / 分析缓存版本
+  try {
+    require('./migrations.js').runMigrations(db, {
+      onProgress: typeof options.onMigrationProgress === 'function' ? options.onMigrationProgress : undefined,
+    });
+  } catch (error) {
+    console.error('数据迁移执行失败（不影响启动，下次会重试）:', error);
+  }
+
   return db;
 }
 
@@ -720,65 +796,178 @@ function syncDailyPracticeFromRecord(record = {}) {
 function savePracticeRecord(record) {
   const meta = normalizePracticeMeta(record.meta);
   // 只在本次由「未完成」跨到「已完成」时回写待办，避免答题中途的自动保存重复计数
-  const previous = db.prepare('SELECT status FROM practice_records WHERE id = ?').get(record.id);
+  const previous = db.prepare('SELECT status, created_at FROM practice_records WHERE id = ?').get(record.id);
   const justCompleted = record.status === 'completed' && previous?.status !== 'completed';
+  const createdAt = record.createdAt || previous?.created_at || String(record.startTime || toSQLiteDateTime());
+  // UPSERT：更新分支不触碰 created_at，未提供 meta 时保留旧值。
   const stmt = db.prepare(`
-    INSERT OR REPLACE INTO practice_records
-    (id, paper_id, category, sub_category, start_time, end_time, duration, status, answers, correct_count, total_count, accuracy, score, meta)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO practice_records
+    (id, paper_id, category, sub_category, start_time, end_time, duration, status, answers, correct_count, total_count, accuracy, score, meta, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      paper_id = excluded.paper_id,
+      category = excluded.category,
+      sub_category = excluded.sub_category,
+      start_time = excluded.start_time,
+      end_time = excluded.end_time,
+      duration = excluded.duration,
+      status = excluded.status,
+      answers = excluded.answers,
+      correct_count = excluded.correct_count,
+      total_count = excluded.total_count,
+      accuracy = excluded.accuracy,
+      score = excluded.score,
+      meta = COALESCE(excluded.meta, practice_records.meta)
   `);
-  stmt.run(
-    record.id,
-    record.paperId || null,
-    record.category || null,
-    record.subCategory || null,
-    record.startTime,
-    record.endTime,
-    record.duration,
-    record.status,
-    JSON.stringify(record.answers || {}),
-    record.correctCount,
-    record.totalCount,
-    record.accuracy || 0,
-    record.score || 0,
-    meta ? JSON.stringify(meta) : null
-  );
+  let todoWarning = false;
+  // 记录 + 每日一练同事务；待办回写用 SAVEPOINT，失败只回滚待办，不影响已保存的练习记录。
+  const persist = db.transaction(() => {
+    stmt.run(
+      record.id,
+      record.paperId || null,
+      record.category || null,
+      record.subCategory || null,
+      record.startTime,
+      record.endTime,
+      record.duration,
+      record.status,
+      JSON.stringify(record.answers || {}),
+      record.correctCount,
+      record.totalCount,
+      record.accuracy || 0,
+      record.score || 0,
+      meta ? JSON.stringify(meta) : null,
+      createdAt
+    );
 
-  if (justCompleted) {
-    try {
+    syncDailyPracticeFromRecord({
+      paperId: record.paperId,
+      status: record.status,
+      correctCount: record.correctCount,
+      totalCount: record.totalCount,
+      accuracy: record.accuracy,
+    });
+
+    if (justCompleted) {
       const answered = Number(record.totalCount) || Object.keys(record.answers || {}).length;
       if (answered > 0) {
         // 逻辑填空即是词语积累的练法，单独计入词语待办
         const kind = record.subCategory === 'xuanci' ? 'vocab' : 'drill';
-        studyPlan.bumpTodoProgress(kind, answered);
+        db.exec('SAVEPOINT practice_todo_bump');
+        try {
+          studyPlan.bumpTodoProgress(kind, answered, {
+            todoInstanceId: record.todoInstanceId || meta?.todoInstanceId,
+            templateId: record.templateId || meta?.templateId,
+            subjectId: record.subjectId || meta?.subjectId,
+            subCategory: record.subCategory,
+          });
+          db.exec('RELEASE practice_todo_bump');
+        } catch (error) {
+          db.exec('ROLLBACK TO practice_todo_bump');
+          db.exec('RELEASE practice_todo_bump');
+          todoWarning = true;
+          console.error('回写待办进度失败（练习记录已保存）:', error);
+        }
       }
-    } catch (error) {
-      console.error('回写待办进度失败:', error);
     }
-  }
-
-  syncDailyPracticeFromRecord({
-    paperId: record.paperId,
-    status: record.status,
-    correctCount: record.correctCount,
-    totalCount: record.totalCount,
-    accuracy: record.accuracy,
   });
+  persist();
+
+  return { todoWarning };
 }
 
-// 获取练习记录
+/** 逐条容错：单条脏数据只降级该条，不拖垮整页 */
+function safeJsonObject(value, fallback = {}) {
+  if (!value) return fallback;
+  if (typeof value === 'object') return value;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function hydratePracticeRecordRow(row, badRecords) {
+  let answers = {};
+  if (row.answers) {
+    if (typeof row.answers === 'object') {
+      answers = Array.isArray(row.answers) ? {} : row.answers;
+    } else {
+      try {
+        const parsed = JSON.parse(row.answers);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          answers = parsed;
+        } else {
+          badRecords?.push({ id: row.id, reason: 'answers 不是对象' });
+        }
+      } catch {
+        badRecords?.push({ id: row.id, reason: 'answers 不是合法 JSON' });
+      }
+    }
+  }
+  return { ...row, answers, meta: normalizePracticeMeta(row.meta) };
+}
+
+// 获取练习记录（兼容无参调用：仍返回数组）
 function getPracticeRecords() {
   const rows = db.prepare(`
     SELECT pr.*, p.title as paper_title
     FROM practice_records pr
     LEFT JOIN papers p ON pr.paper_id = p.id
-    ORDER BY pr.start_time DESC
+    ORDER BY pr.start_time DESC, pr.id DESC
   `).all();
-  return rows.map(row => ({
-    ...row,
-    answers: row.answers ? JSON.parse(row.answers) : {},
-    meta: normalizePracticeMeta(row.meta),
-  }));
+  return rows.map((row) => hydratePracticeRecordRow(row));
+}
+
+/** 分页查询：默认 50 条，稳定排序；脏数据进 badRecords 供历史页提示修复 */
+function getPracticeRecordsPage(options = {}) {
+  const limit = Math.min(500, Math.max(1, Number(options.limit) || 50));
+  const offset = Math.max(0, Number(options.offset) || 0);
+  const total = db.prepare('SELECT COUNT(*) AS c FROM practice_records').get().c;
+  const rows = db.prepare(`
+    SELECT pr.*, p.title as paper_title
+    FROM practice_records pr
+    LEFT JOIN papers p ON pr.paper_id = p.id
+    ORDER BY pr.start_time DESC, pr.id DESC
+    LIMIT ? OFFSET ?
+  `).all(limit, offset);
+  const badRecords = [];
+  const items = rows.map((row) => hydratePracticeRecordRow(row, badRecords));
+  return { items, total, hasMore: offset + items.length < total, badRecords };
+}
+
+/** 修复非法 answers：写回 {} 并清掉 meta.parseWarning，只影响异常行 */
+function repairPracticeRecords({ ids } = {}) {
+  const targetIds = Array.isArray(ids) ? ids.map((id) => String(id).trim()).filter(Boolean) : [];
+  const rows = targetIds.length
+    ? db.prepare(`SELECT id, answers, meta FROM practice_records WHERE id IN (${targetIds.map(() => '?').join(', ')})`).all(...targetIds)
+    : db.prepare('SELECT id, answers, meta FROM practice_records').all();
+  const update = db.prepare('UPDATE practice_records SET answers = ?, meta = ? WHERE id = ?');
+  let repaired = 0;
+  const failed = [];
+  rows.forEach((row) => {
+    if (!row.answers && !row.meta) return;
+    let broken = false;
+    try {
+      if (row.answers) JSON.parse(row.answers);
+    } catch {
+      broken = true;
+    }
+    if (!broken) return;
+    let meta = normalizePracticeMeta(row.meta) || {};
+    if (meta && typeof meta === 'object') {
+      delete meta.parseWarning;
+      meta = Object.keys(meta).length ? meta : null;
+    }
+    try {
+      update.run('{}', meta ? JSON.stringify(meta) : null, row.id);
+      repaired += 1;
+    } catch (error) {
+      failed.push({ id: row.id, reason: String(error?.message || error) });
+    }
+  });
+  return { repaired, failed };
 }
 
 /**
@@ -792,21 +981,23 @@ function getSubjectKnowledgeContent(subjectId) {
   const id = String(subjectId || '').trim();
   if (!id) return '';
   const summary = String(db.prepare('SELECT knowledge_summary FROM subjects WHERE id = ?').get(id)?.knowledge_summary || '');
-  const note = db.prepare(`
-    SELECT content FROM notes
+  // 候选：meta 显式清单或正文带「## 模块」的笔记；再统一用 isInventoryNote 严格判定，
+  // 避免把手写笔记里出现的「## 模块N」当成整本科目清单整篇采用。
+  const candidates = db.prepare(`
+    SELECT content, meta FROM notes
     WHERE subject_id = ? AND COALESCE(content, '') <> ''
-      AND (
-        meta LIKE '%"chapters":[%'
-        OR content LIKE '%## 模块%'
-      )
-    ORDER BY (meta LIKE '%"chapters":[%') DESC,
-             (content LIKE '%## 模块%') DESC,
-             length(content) DESC
-    LIMIT 1
-  `).get(id);
-  const content = String(note?.content || '');
-  // 笔记是用户可直接编辑的权威副本：找到就整篇采用，不再因为「比 summary 短」而回退
-  return content.trim() ? content : summary;
+      AND (meta LIKE '%"category":"inventory"%' OR meta LIKE '%"chapters":%' OR content LIKE '%## 模块%')
+    ORDER BY length(content) DESC
+  `).all(id);
+  for (const row of candidates) {
+    let meta = null;
+    try { meta = row.meta ? JSON.parse(row.meta) : null; } catch { meta = null; }
+    if (!studyPlan.isInventoryNote({ content: row.content, meta })) continue;
+    const content = String(row.content || '');
+    // 笔记是用户可直接编辑的权威副本：找到整篇采用
+    if (content.trim()) return content;
+  }
+  return summary;
 }
 
 /** 一批试卷对应的科目（含教材知识清单），重新分类时用来判断是否自建科目 */
@@ -1048,6 +1239,19 @@ function saveCustomWrongQuestion(input = {}) {
   return getWrongQuestionById(id);
 }
 
+/** 只更新错题的学科 / 知识模块归类，不动题干、答案和复习进度 */
+function updateWrongQuestionTaxonomy({ id, category, subCategory } = {}) {
+  const wrongId = String(id || '').trim();
+  if (!wrongId) throw new Error('缺少错题 id');
+  const row = db.prepare('SELECT q_category, q_sub_category FROM wrong_questions WHERE id = ?').get(wrongId);
+  if (!row) throw new Error('错题不存在');
+  const nextCategory = category === undefined ? (row.q_category || '') : String(category || '').trim().slice(0, 40);
+  const nextSubCategory = subCategory === undefined ? (row.q_sub_category || '') : String(subCategory || '').trim().slice(0, 80);
+  db.prepare('UPDATE wrong_questions SET q_category = ?, q_sub_category = ? WHERE id = ?')
+    .run(nextCategory, nextSubCategory, wrongId);
+  return getWrongQuestionById(wrongId);
+}
+
 // 结果页手动判对错后，把这次练习的得分回写到记录里，避免练习历史一直是 0%
 function updatePracticeRecordScore({ id, correctCount, accuracy, verdicts, status, answers }) {
   const recordId = String(id || '').trim();
@@ -1142,13 +1346,14 @@ function hydrateWrongQuestionRow(row) {
     paper_title: (row.source_type === 'manual' || row.source_type === 'upload')
       ? (row.source_label || '我的错题')
       : (row.paper_title || row.source_label || '未关联试卷'),
+    paper_subject_id: row.paper_subject_id || '',
   };
 }
 
 // 获取单条错题（按错题 id）
 function getWrongQuestionById(id) {
   const row = db.prepare(`
-    SELECT wq.*, p.title AS paper_title
+    SELECT wq.*, p.title AS paper_title, p.subject_id AS paper_subject_id
     FROM wrong_questions wq
     LEFT JOIN papers p ON wq.paper_id = p.id
     WHERE wq.id = ?
@@ -1173,6 +1378,11 @@ function getWrongQuestions(options = {}) {
     clauses.push('source_type = ?');
     params.push(sourceType);
   }
+  const category = String(options?.category || '').trim();
+  if (category) {
+    clauses.push('q_category = ?');
+    params.push(category);
+  }
   if (query) {
     const like = `%${query.replace(/[%_]/g, '\\$&')}%`;
     clauses.push('(q_content LIKE ? ESCAPE \'\\\' OR q_answer LIKE ? ESCAPE \'\\\' OR q_category LIKE ? ESCAPE \'\\\' OR source_label LIKE ? ESCAPE \'\\\' OR reason LIKE ? ESCAPE \'\\\' OR note LIKE ? ESCAPE \'\\\')');
@@ -1184,7 +1394,7 @@ function getWrongQuestions(options = {}) {
   if (limitSql) params.push(Math.floor(limit));
 
   return db.prepare(`
-    SELECT wq.*, p.title AS paper_title
+    SELECT wq.*, p.title AS paper_title, p.subject_id AS paper_subject_id
     FROM wrong_questions wq
     LEFT JOIN papers p ON wq.paper_id = p.id
     ${where}
@@ -1195,6 +1405,16 @@ function getWrongQuestions(options = {}) {
       added_at DESC
     ${limitSql}
   `).all(...params).map(hydrateWrongQuestionRow);
+}
+
+// 错题本里出现过的科目（去重），供移动端/桌面的科目筛选
+function getWrongQuestionCategories() {
+  return db.prepare(`
+    SELECT DISTINCT TRIM(q_category) AS category
+    FROM wrong_questions
+    WHERE TRIM(COALESCE(q_category, '')) <> ''
+    ORDER BY category COLLATE NOCASE
+  `).all().map((row) => row.category).filter(Boolean);
 }
 
 function reviewWrongQuestion(idOrQuestionId, outcome = 'again') {
@@ -1231,7 +1451,7 @@ function reviewWrongQuestion(idOrQuestionId, outcome = 'again') {
 function getTodayReviewQueue() {
   const { end } = getLocalDayBounds(0);
   const rows = db.prepare(`
-    SELECT wq.*, p.title AS paper_title,
+    SELECT wq.*, p.title AS paper_title, p.subject_id AS paper_subject_id,
       CASE
         WHEN s.id IS NOT NULL AND (s.category_key IS NULL OR TRIM(s.category_key) = '')
           THEN 'subject:' || s.id
@@ -2195,8 +2415,8 @@ function updateQuestionAnswer(questionId, input = {}) {
     ? current.analysis
     : formatQuestionText(String(input.analysis || '').trim(), 'analysis');
   const analysisHtml = input.analysis === undefined
-    ? null
-    : toTextbookHtml(analysis, 'analysis');
+    ? current.analysis_html
+    : (toTextbookHtml(analysis, 'analysis') || null);
   const answerImages = input.answerImages === undefined
     ? parseAnswerImages(current.answer_images)
     : parseAnswerImages(input.answerImages);
@@ -2211,11 +2431,69 @@ function updateQuestionAnswer(questionId, input = {}) {
   const confidence = input.answerConfidence === undefined ? 1 : Math.max(0, Math.min(1, Number(input.answerConfidence) || 0));
   db.prepare(`
     UPDATE questions
-    SET answer = ?, analysis = ?, analysis_html = COALESCE(?, analysis_html), answer_images = ?,
+    SET answer = ?, analysis = ?, analysis_html = ?, answer_images = ?,
         answer_source = ?, answer_status = ?, answer_confidence = ?, answer_updated_at = datetime('now')
     WHERE id = ?
   `).run(answer, analysis, analysisHtml, JSON.stringify(answerImages), source, status, confidence, id);
   return mapQuestionRow(db.prepare('SELECT * FROM questions WHERE id = ?').get(id));
+}
+
+/**
+ * 人工校正题目分类：只改科目 / 模块（子类别）/ 章节 / 知识点，不动题干、答案。
+ * 与 updateWrongQuestionTaxonomy 对应，供题库题目在 AI 分类判错时做最小纠正。
+ * 传 undefined 的字段保持原值，可单独改章节。
+ */
+function updateQuestionTaxonomy({ id, category, subCategory, chapter, tags } = {}) {
+  const qid = String(id || '').trim();
+  if (!qid) throw new Error('题目 ID 不能为空');
+  const row = db.prepare('SELECT category, sub_category, chapter, tags FROM questions WHERE id = ?').get(qid);
+  if (!row) throw new Error('题目不存在');
+  const nextCategory = category === undefined ? (row.category || '') : String(category || '').trim().slice(0, 40);
+  const nextSub = subCategory === undefined ? (row.sub_category || '') : String(subCategory || '').trim().slice(0, 80);
+  const nextChapter = chapter === undefined ? (row.chapter || '') : String(chapter || '').trim().slice(0, 120);
+  let nextTags;
+  if (tags === undefined) {
+    nextTags = row.tags || '';
+  } else if (Array.isArray(tags)) {
+    nextTags = tags.map((tag) => String(tag || '').trim()).filter(Boolean).join(',');
+  } else {
+    nextTags = String(tags || '').split(/[,，、]/).map((tag) => tag.trim()).filter(Boolean).join(',');
+  }
+  db.prepare('UPDATE questions SET category = ?, sub_category = ?, chapter = ?, tags = ? WHERE id = ?')
+    .run(nextCategory || null, nextSub || null, nextChapter || null, nextTags || null, qid);
+  return mapQuestionRow(db.prepare('SELECT * FROM questions WHERE id = ?').get(qid));
+}
+
+/**
+ * 人工校正题干 / 选项（AI 识题、教材取题的识别文本错误）。
+ * 走 formatQuestionForStorage 统一闸门，保证正文与教材式 HTML 一致；
+ * 未传的字段沿用原值，答案与解析不动（由 updateQuestionAnswer 负责）。
+ */
+function updateQuestionContent({ id, content, contentHtml, options } = {}) {
+  const qid = String(id || '').trim();
+  if (!qid) throw new Error('题目 ID 不能为空');
+  const current = db.prepare('SELECT * FROM questions WHERE id = ?').get(qid);
+  if (!current) throw new Error('题目不存在');
+  const contentChanged = content !== undefined && String(content || '') !== String(current.content || '');
+  const input = {
+    type: current.type,
+    content: content === undefined ? current.content : String(content || ''),
+    // 题干改了且未显式提供 HTML 时，用新题干重新生成，避免继续沿用旧 HTML
+    contentHtml: contentHtml !== undefined ? contentHtml : (contentChanged ? '' : current.content_html),
+    options: options === undefined ? parseOptions(current.options) : options,
+    answer: current.answer,
+    analysis: current.analysis,
+  };
+  const formatted = formatQuestionForStorage(input);
+  db.prepare('UPDATE questions SET content = ?, content_html = ?, options = ?, textbook_format_version = ? WHERE id = ?')
+    .run(
+      formatted.content,
+      formatted.content_html || null,
+      JSON.stringify(Array.isArray(formatted.options) ? formatted.options : parseOptions(formatted.options)),
+      TEXTBOOK_FORMAT_VERSION,
+      qid
+    );
+  return mapQuestionRow(db.prepare('SELECT * FROM questions WHERE id = ?').get(qid));
 }
 
 /** 追加一张答案图片引用（图片文件已由 questionAssets 落盘） */
@@ -3160,6 +3438,32 @@ function getAchievementMetrics(metrics = {}) {
   const totalQuestions = db.prepare('SELECT COUNT(*) as c FROM questions').get().c;
   const mastery = totalQuestions > 0 ? Math.round((totalDone / totalQuestions) * 100) : 0;
 
+  // 英语词库成就指标：来自英语插件独立库；插件未启用时全部为 0，不影响主成就。
+  const english = (() => {
+    try {
+      const translationReview = require('./translationReview.js');
+      if (typeof translationReview.ensureSchema === 'function') translationReview.ensureSchema();
+      const stats = translationReview.getStats() || {};
+      return {
+        englishTotalCards: Number(stats.total) || 0,
+        englishLearned: Number(stats.learnedCount) || 0,
+        englishDeckCount: Number(stats.deckCount) || 0,
+        englishWrong: Number(stats.wrongCount) || 0,
+        englishStarred: Number(stats.starredCount) || 0,
+        englishAccuracy: Number(stats.accuracy) || 0,
+      };
+    } catch {
+      return {
+        englishTotalCards: 0,
+        englishLearned: 0,
+        englishDeckCount: 0,
+        englishWrong: 0,
+        englishStarred: 0,
+        englishAccuracy: 0,
+      };
+    }
+  })();
+
   return {
     sessions,
     studyDays,
@@ -3171,6 +3475,7 @@ function getAchievementMetrics(metrics = {}) {
     savedAIPapers,
     totalQuestions,
     mastery,
+    ...english,
   };
 }
 
@@ -3196,6 +3501,12 @@ function getAchievements(metrics = {}) {
     savedAIPapers: Number(achievementMetrics.savedAIPapers) || 0,
     totalQuestions: Number(achievementMetrics.totalQuestions) || 0,
     mastery: Number(achievementMetrics.mastery) || 0,
+    englishTotalCards: Number(achievementMetrics.englishTotalCards) || 0,
+    englishLearned: Number(achievementMetrics.englishLearned) || 0,
+    englishDeckCount: Number(achievementMetrics.englishDeckCount) || 0,
+    englishWrong: Number(achievementMetrics.englishWrong) || 0,
+    englishStarred: Number(achievementMetrics.englishStarred) || 0,
+    englishAccuracy: Number(achievementMetrics.englishAccuracy) || 0,
   };
 
   const clamp = (value, max) => Math.max(0, Math.min(Number(value) || 0, max));
@@ -3540,38 +3851,80 @@ function getQuestionAnalysisCache({ questionId, pluginId } = {}) {
       ir: safeParseJSON(row.ir_json),
       result: safeParseJSON(row.result_json),
       updatedAt: row.updated_at || '',
+      analysisVersion: Number(row.analysis_version ?? 0),
+      sessionId: row.session_id || '',
     },
   };
 }
 
 /** 题目级分析缓存写入：求解成功即可调用，后续同题追问 / 重开工作台直接复用 */
-function saveQuestionAnalysisCache({ questionId, pluginId, subjectId, analysis, ir, result } = {}) {
+function saveQuestionAnalysisCache({ questionId, pluginId, subjectId, sessionId, analysis, ir, result, analysisVersion } = {}) {
   const qid = String(questionId || '').trim();
   const pid = String(pluginId || '').trim();
   if (!qid || !pid) return { success: false, error: '缺少题目或插件标识' };
   if (!result || typeof result !== 'object') return { success: false, error: '没有可缓存的分析结果' };
+  const version = Number.isInteger(analysisVersion) && analysisVersion >= 0 ? analysisVersion : 0;
   let resultJson = '';
   try { resultJson = JSON.stringify(result); } catch { return { success: false, error: '分析结果无法序列化' }; }
   // 缓存只服务于「同题复用」，超过 512KB 说明结构异常，宁可不存也不撑大数据库
   if (resultJson.length > 512 * 1024) return { success: false, error: '分析结果过大，未写入缓存' };
   db.prepare(`
-    INSERT INTO question_analysis_cache (question_id, plugin_id, subject_id, analysis_json, ir_json, result_json, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    INSERT INTO question_analysis_cache (question_id, plugin_id, subject_id, session_id, analysis_json, ir_json, result_json, analysis_version, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(question_id, plugin_id) DO UPDATE SET
       subject_id = excluded.subject_id,
+      session_id = excluded.session_id,
       analysis_json = excluded.analysis_json,
       ir_json = excluded.ir_json,
       result_json = excluded.result_json,
+      analysis_version = excluded.analysis_version,
       updated_at = CURRENT_TIMESTAMP
   `).run(
     qid,
     pid,
     String(subjectId || ''),
+    String(sessionId || ''),
     analysis ? JSON.stringify(analysis) : '',
     ir ? JSON.stringify(ir) : '',
     resultJson,
+    version,
   );
-  return { success: true };
+  return { success: true, analysisVersion: version };
+}
+
+/**
+ * 删除题目级分析缓存。可按 questionId / pluginId / sessionId 组合删除：
+ * - 删 AI 对话时用 sessionId 清掉最后一次在该会话里用过的分析缓存；
+ * - 删题目/清空数据时用 questionId 或全表删除。
+ */
+function deleteQuestionAnalysisCache({ questionId, pluginId, sessionId } = {}) {
+  const conds = [];
+  const vals = [];
+  const qid = String(questionId || '').trim();
+  if (qid) { conds.push('question_id = ?'); vals.push(qid); }
+  const pid = String(pluginId || '').trim();
+  if (pid) { conds.push('plugin_id = ?'); vals.push(pid); }
+  const sid = String(sessionId || '').trim();
+  if (sid) { conds.push('session_id = ?'); vals.push(sid); }
+  if (!conds.length) return { success: false, error: '缺少删除条件' };
+  const changes = db.prepare(`DELETE FROM question_analysis_cache WHERE ${conds.join(' AND ')}`).run(...vals).changes;
+  return { success: true, deleted: changes };
+}
+
+/** 清理过期的分析缓存：按天过期 + 总行数上限，防止只增不删越占越大。 */
+function pruneQuestionAnalysisCache({ maxAgeDays = 45, maxRows = 2000 } = {}) {
+  const days = Math.max(1, Number(maxAgeDays) || 45);
+  const cap = Math.max(50, Number(maxRows) || 2000);
+  let aged = 0;
+  let trimmed = 0;
+  try {
+    aged = db.prepare("DELETE FROM question_analysis_cache WHERE updated_at < datetime('now', ?)").run(`-${days} days`).changes;
+    const total = db.prepare('SELECT COUNT(*) AS c FROM question_analysis_cache').get().c;
+    if (total > cap) {
+      trimmed = db.prepare('DELETE FROM question_analysis_cache WHERE rowid IN (SELECT rowid FROM question_analysis_cache ORDER BY updated_at ASC LIMIT ?)').run(total - cap).changes;
+    }
+  } catch (_) { /* 清理失败不影响主流程 */ }
+  return { success: true, aged, trimmed };
 }
 
 function setAIChatSessionPinned(sessionId, pinned) {  const id = String(sessionId || '').trim();
@@ -3675,6 +4028,9 @@ function deleteAIChatSession(sessionId) {
     db.prepare('DELETE FROM ai_chat_sessions WHERE id = ?').run(id);
   })();
 
+  // 联动清掉最后一次在该会话里用过的题目分析缓存，避免删了对话缓存还留着占空间
+  try { deleteQuestionAnalysisCache({ sessionId: id }); } catch (_) { /* 忽略清理失败 */ }
+
   // 科目文件夹里同步清掉这份对话存档
   if (session?.subject_id) {
     try {
@@ -3689,58 +4045,31 @@ function deleteAIChatSession(sessionId) {
   return { success: true };
 }
 
-function exportAllData() {
-  const safeParseJSON = (value, fallback) => {
-    try {
-      return JSON.parse(value);
-    } catch (error) {
-      return fallback;
-    }
-  };
+function exportAllData(options = {}) {
+  const data = {};
+  backupSchema.BACKUP_TABLES.forEach((def) => {
+    if (def.table === 'app_settings') return;
+    const rows = backupSchema.selectAll(db, def);
+    data[def.table] = def.table === 'papers' ? normalizePaperRecords(rows) : rows;
+  });
 
-  const papers = normalizePaperRecords(db.prepare('SELECT * FROM papers ORDER BY year DESC, created_at DESC').all());
-  const questions = db.prepare('SELECT * FROM questions ORDER BY paper_id, order_num ASC').all().map((row) => ({
-    ...row,
-    options: safeParseJSON(row.options, []),
-    tags: row.tags ? row.tags.split(',').filter(Boolean) : [],
-  }));
-  const practiceRecords = db.prepare('SELECT * FROM practice_records ORDER BY start_time DESC').all().map((row) => ({
-    ...row,
-    answers: safeParseJSON(row.answers, {}),
-  }));
-  const wrongQuestions = db.prepare('SELECT * FROM wrong_questions ORDER BY added_at DESC').all();
-  const appSettings = db.prepare('SELECT * FROM app_settings ORDER BY updated_at DESC').all();
-  const aiChatSessions = db.prepare('SELECT * FROM ai_chat_sessions ORDER BY updated_at DESC').all();
-  const aiChatMessages = db.prepare('SELECT * FROM ai_chat_messages ORDER BY created_at ASC').all();
-  const importStaging = db.prepare('SELECT * FROM import_staging ORDER BY created_at ASC').all();
+  const settings = settingsSecrets.sanitizeAppSettings(
+    backupSchema.selectAll(db, backupSchema.TABLE_BY_NAME.get('app_settings')),
+    { includeSecrets: Boolean(options.includeSecrets) },
+  );
+  data.app_settings = settings.rows;
 
   return {
-    version: 1,
+    version: backupSchema.BACKUP_VERSION,
     exported_at: new Date().toISOString(),
-    stats: {
-      papers: papers.length,
-      questions: questions.length,
-      practice_records: practiceRecords.length,
-      wrong_questions: wrongQuestions.length,
-      app_settings: appSettings.length,
-      ai_chat_sessions: aiChatSessions.length,
-      ai_chat_messages: aiChatMessages.length,
-      import_staging: importStaging.length,
-    },
-    data: {
-      papers,
-      questions,
-      practice_records: practiceRecords,
-      wrong_questions: wrongQuestions,
-      app_settings: appSettings,
-      ai_chat_sessions: aiChatSessions,
-      ai_chat_messages: aiChatMessages,
-      import_staging: importStaging,
-    },
+    containsSecrets: settings.containsSecrets,
+    stats: backupSchema.collectStats(data),
+    data,
   };
 }
 
-function importAllData(payload = {}) {
+/** 旧版恢复实现（保留作为回滚路径，新实现见 importAllData） */
+function importAllDataLegacy(payload = {}) {
   if (!payload || typeof payload !== 'object') throw new Error('备份文件不能为空');
 
   const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
@@ -4024,8 +4353,444 @@ function importAllData(payload = {}) {
   };
 }
 
-function resetUserData() {
+/** 旧备份字段别名双读（answerImages / contentHtml 等） */
+function legacyRow(table, row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return {};
+  const out = { ...row };
+  if (table === 'questions') {
+    if (out.content_html == null && out.contentHtml != null) out.content_html = out.contentHtml;
+    if (out.material_html == null && out.materialHtml != null) out.material_html = out.materialHtml;
+    if (out.analysis_html == null && out.analysisHtml != null) out.analysis_html = out.analysisHtml;
+    if (out.answer_images == null && out.answerImages != null) out.answer_images = out.answerImages;
+  }
+  return out;
+}
+
+/**
+ * 完整恢复：按 backupSchema.BACKUP_TABLES 的顺序清空并逐表写入。
+ * 任何被跳过的记录都进入 skipped 报告，绝不静默丢数据。
+ */
+function importAllData(payload = {}, options = {}) {
+  if (!payload || typeof payload !== 'object') throw new Error('备份文件不能为空');
+  const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('备份文件缺少 data');
+  if (!Array.isArray(data.papers) && !Array.isArray(data.questions)) throw new Error('备份文件缺少试卷/题目数据');
+
+  const report = { skipped: [], warnings: [], counters: {} };
+  const skip = (table, recordId, reason, sample) => {
+    report.skipped.push({ table, recordId: recordId == null ? '' : String(recordId), reason, sample });
+  };
+  const warn = (message) => {
+    if (message && !report.warnings.includes(message)) report.warnings.push(message);
+  };
+
+  const missing = backupSchema.TABLE_NAMES.filter((name) => !Array.isArray(data[name]));
+  if (missing.length) warn(`旧版本备份未包含 ${missing.length} 类数据（${missing.join('、')}），这些表保持为空`);
+
+  const rowsOf = (table) => (Array.isArray(data[table]) ? data[table] : []).map((row) => legacyRow(table, row));
+  const localAiSettings = db.prepare("SELECT * FROM app_settings WHERE key = 'ai_settings'").get() || null;
+  const paperIds = new Set();
+  const questionIds = new Set();
+  const sessionIds = new Set();
+  const subjectIds = new Set();
+  const vocabIds = new Set();
+  const preparedInserts = new Map();
+  const getInsert = (def) => {
+    if (!preparedInserts.has(def.table)) {
+      preparedInserts.set(def.table, db.prepare(
+        `INSERT INTO ${def.table} (${def.columns.join(', ')}) VALUES (${def.columns.map(() => '?').join(', ')})`,
+      ));
+    }
+    return preparedInserts.get(def.table);
+  };
+  const insert = (def, row) => {
+    const value = backupSchema.deserializeRow(def, row);
+    getInsert(def).run(...def.columns.map((column) => value[column]));
+    report.counters[def.table] = (report.counters[def.table] || 0) + 1;
+  };
+  const def = (table) => backupSchema.TABLE_BY_NAME.get(table);
+
+  db.transaction(() => {
+    [...backupSchema.BACKUP_TABLES].reverse().forEach((item) => {
+      try {
+        db.prepare(`DELETE FROM ${item.table}`).run();
+      } catch {
+        // 插件类表可能尚未创建（英语学习插件未初始化），跳过清空
+      }
+    });
+
+    rowsOf('subjects').forEach((row, index) => {
+      const id = String(row?.id || `subj_import_${index + 1}`).trim();
+      if (!id) return;
+      subjectIds.add(id);
+      try {
+        insert(def('subjects'), { ...row, id, name: String(row.name || '未命名科目') });
+      } catch (error) { skip('subjects', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('papers').forEach((row, index) => {
+      const paper = normalizePaperRecord({ ...row, id: String(row?.id || `paper_import_${index + 1}`).trim() });
+      if (!paper.id) return;
+      paperIds.add(paper.id);
+      const subjectId = row?.subject_id ? String(row.subject_id) : null;
+      try {
+        insert(def('papers'), {
+          ...row,
+          id: paper.id,
+          title: String(paper.title || 'StudyStudio 试卷'),
+          year: Number(paper.year) || new Date().getFullYear(),
+          type: String(paper.type || 'provincial'),
+          subject: String(paper.subject || 'xingce'),
+          province: normalizePaperProvince(paper.province),
+          question_count: Math.max(0, Number(paper.question_count) || 0),
+          duration: Math.max(1, Number(paper.duration) || 120),
+          difficulty: Math.max(1, Math.min(5, Number(paper.difficulty) || 3)),
+          subject_id: subjectId && subjectIds.has(subjectId) ? subjectId : null,
+          created_at: String(paper.created_at || toSQLiteDateTime()),
+        });
+      } catch (error) { skip('papers', paper.id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('questions').forEach((row, index) => {
+      const formatted = formatRestoredQuestion(row);
+      const questionId = String(formatted?.id || `q_import_${index + 1}`).trim();
+      const paperId = String(formatted?.paper_id || '').trim();
+      if (!questionId) return;
+      if (!paperIds.has(paperId)) { skip('questions', questionId, `引用试卷 ${paperId || '空'} 不存在`, row); return; }
+      const content = String(formatted.content || '');
+      const contentHtml = String(formatted.content_html || formatted.contentHtml || '').trim();
+      if (!content.trim() && !contentHtml) {
+        skip('questions', questionId, '题干与 content_html 都为空（纯图片题也需提供 content_html）', row);
+        return;
+      }
+      questionIds.add(questionId);
+      const taxonomy = normalizeQuestionTaxonomy({
+        category: formatted.category,
+        subCategory: formatted.sub_category,
+        content: content || contentHtml,
+      });
+      const answerImages = parseAnswerImages(formatted.answer_images ?? formatted.answerImages);
+      const restoredAnswer = String(formatted.answer ?? '');
+      try {
+        insert(def('questions'), {
+          ...row,
+          id: questionId,
+          paper_id: paperId,
+          order_num: Math.max(1, Number(formatted.order_num) || (index + 1)),
+          type: normalizeQuestionType(formatted.type),
+          category: taxonomy.category,
+          sub_category: taxonomy.subCategory,
+          chapter: formatted.chapter ? String(formatted.chapter) : null,
+          content,
+          content_html: contentHtml || null,
+          material_html: formatted.material_html ? String(formatted.material_html) : null,
+          material_group_id: formatted.material_group_id ? String(formatted.material_group_id) : null,
+          quality_flag: formatted.quality_flag ? String(formatted.quality_flag) : null,
+          options: normalizeQuestionOptions(formatted.options),
+          answer: restoredAnswer,
+          answer_images: answerImages,
+          analysis: String(formatted.analysis || ''),
+          analysis_html: String(formatted.analysis_html || formatted.analysisHtml || '').trim() || null,
+          difficulty: Math.max(1, Math.min(5, Number(formatted.difficulty) || 2)),
+          tags: normalizeQuestionTags(formatted.tags),
+          textbook_format_version: Math.max(Number(formatted.textbook_format_version) || 0, TEXTBOOK_FORMAT_VERSION),
+          answer_source: String(formatted.answer_source || 'imported'),
+          answer_status: String(formatted.answer_status || ((restoredAnswer.trim() || answerImages.length) ? 'unverified' : 'missing')),
+          answer_confidence: Number.isFinite(Number(formatted.answer_confidence)) ? Number(formatted.answer_confidence) : null,
+          answer_updated_at: formatted.answer_updated_at || null,
+          created_at: String(formatted.created_at || toSQLiteDateTime()),
+        });
+      } catch (error) { skip('questions', questionId, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('todo_templates').forEach((row, index) => {
+      const id = String(row?.id || `todo_tpl_import_${index + 1}`).trim();
+      if (!id) return;
+      try {
+        insert(def('todo_templates'), { ...row, id, title: String(row.title || '待办'), kind: String(row.kind || 'custom') });
+      } catch (error) { skip('todo_templates', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('todo_instances').forEach((row, index) => {
+      const id = String(row?.id || `todo_ins_import_${index + 1}`).trim();
+      if (!id) return;
+      try {
+        insert(def('todo_instances'), {
+          ...row,
+          id,
+          date: String(row.date || toLocalDateStr()),
+          title: String(row.title || '待办'),
+          kind: String(row.kind || 'custom'),
+        });
+      } catch (error) { skip('todo_instances', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('practice_records').forEach((row, index) => {
+      const id = String(row?.id || `record_import_${index + 1}`).trim();
+      if (!id) return;
+      if (!row?.start_time) { skip('practice_records', id, '缺少 start_time', row); return; }
+      const paperId = row.paper_id ? String(row.paper_id) : null;
+      if (paperId && !paperIds.has(paperId)) skip('practice_records', id, `引用试卷 ${paperId} 不存在，已保留记录并置空 paper_id`, row);
+      try {
+        insert(def('practice_records'), {
+          ...row,
+          id,
+          paper_id: paperId && paperIds.has(paperId) ? paperId : null,
+          start_time: String(row.start_time),
+          status: String(row.status || 'completed'),
+          answers: row.answers && typeof row.answers === 'object' && !Array.isArray(row.answers) ? row.answers : {},
+          created_at: String(row.created_at || row.start_time || toSQLiteDateTime()),
+        });
+      } catch (error) { skip('practice_records', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('wrong_questions').forEach((row, index) => {
+      const id = String(row?.id || `wrong_import_${index + 1}`).trim();
+      if (!id) return;
+      const sourceType = ['manual', 'upload'].includes(String(row?.source_type || '')) ? String(row.source_type) : 'platform';
+      const isCustom = sourceType === 'manual' || sourceType === 'upload';
+      let questionId = String(row?.question_id || '').trim();
+      let paperId = String(row?.paper_id || '').trim();
+      if (!isCustom && (!questionIds.has(questionId) || !paperIds.has(paperId))) {
+        skip('wrong_questions', id, '平台错题引用的题目/试卷不存在，已降级为快照孤儿', row);
+        questionId = `orphan_${id}`;
+        paperId = '';
+      }
+      if (!questionId) questionId = `orphan_${id}`;
+      try {
+        insert(def('wrong_questions'), {
+          ...row,
+          id,
+          question_id: questionId,
+          paper_id: paperId,
+          source_type: sourceType,
+          q_options: row.q_options ?? [],
+          images: row.images ?? [],
+        });
+      } catch (error) { skip('wrong_questions', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('notes').forEach((row, index) => {
+      const id = String(row?.id || `note_import_${index + 1}`).trim();
+      if (!id) return;
+      const subjectId = row?.subject_id ? String(row.subject_id) : null;
+      try {
+        insert(def('notes'), {
+          ...row,
+          id,
+          title: String(row.title || ''),
+          content: String(row.content || ''),
+          subject_id: subjectId && subjectIds.has(subjectId) ? subjectId : null,
+        });
+      } catch (error) { skip('notes', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('essay_prompts').forEach((row, index) => {
+      const id = String(row?.id || `essay_prompt_import_${index + 1}`).trim();
+      if (!id) return;
+      try {
+        insert(def('essay_prompts'), { ...row, id, title: String(row.title || '未命名题目') });
+      } catch (error) { skip('essay_prompts', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('essay_attempts').forEach((row, index) => {
+      const id = String(row?.id || `essay_attempt_import_${index + 1}`).trim();
+      if (!id) return;
+      if (!row?.prompt_id) { skip('essay_attempts', id, '缺少 prompt_id', row); return; }
+      try {
+        insert(def('essay_attempts'), { ...row, id, prompt_id: String(row.prompt_id), answer: String(row.answer || '') });
+      } catch (error) { skip('essay_attempts', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('vocab').forEach((row, index) => {
+      const id = String(row?.id || `vocab_import_${index + 1}`).trim();
+      const term = String(row?.term || '').trim();
+      if (!id || !term) { skip('vocab', id || '', '缺少 id 或词语 term', row); return; }
+      vocabIds.add(id);
+      try {
+        insert(def('vocab'), { ...row, id, term });
+      } catch (error) { skip('vocab', id, `写入失败（可能词语重名）：${error?.message || error}`, row); }
+    });
+
+    rowsOf('vocab_reviews').forEach((row) => {
+      const vocabId = String(row?.vocab_id || '').trim();
+      if (!vocabId) { skip('vocab_reviews', '', '缺少 vocab_id', row); return; }
+      try {
+        insert(def('vocab_reviews'), { ...row, vocab_id: vocabId });
+      } catch (error) { skip('vocab_reviews', vocabId, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('question_analysis_cache').forEach((row) => {
+      const questionId = String(row?.question_id || '').trim();
+      const pluginId = String(row?.plugin_id || '').trim();
+      if (!questionId || !pluginId) { skip('question_analysis_cache', questionId, '缺少 question_id 或 plugin_id', row); return; }
+      try {
+        insert(def('question_analysis_cache'), { ...row, question_id: questionId, plugin_id: pluginId });
+      } catch (error) { skip('question_analysis_cache', questionId, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('daily_practice').forEach((row, index) => {
+      const id = String(row?.id || `daily_import_${index + 1}`).trim();
+      if (!id) return;
+      try {
+        insert(def('daily_practice'), {
+          ...row,
+          id,
+          date: String(row.date || toLocalDateStr()),
+          category: String(row.category || ''),
+          question_ids: Array.isArray(row.question_ids) ? row.question_ids : [],
+        });
+      } catch (error) { skip('daily_practice', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('app_settings').forEach((row) => {
+      const key = String(row?.key || '').trim();
+      if (!key) return;
+      const value = String(row.value ?? '');
+      if (key === 'ai_settings' && settingsSecrets.isMaskedSetting(value)) {
+        if (localAiSettings) {
+          try { insert(def('app_settings'), localAiSettings); } catch (error) { skip('app_settings', key, `保留本机 AI 配置失败：${error?.message || error}`, row); }
+          warn('备份中的 API Key 已脱敏，已保留本机现有 AI 配置');
+        } else {
+          warn('备份中的 API Key 已脱敏，导入后需在「设置 → AI 模型」重新填写');
+        }
+        return;
+      }
+      try {
+        insert(def('app_settings'), { ...row, key, value });
+      } catch (error) { skip('app_settings', key, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('ai_chat_sessions').forEach((row, index) => {
+      const id = String(row?.id || `chat_import_${index + 1}`).trim();
+      if (!id) return;
+      sessionIds.add(id);
+      const subjectId = row?.subject_id ? String(row.subject_id) : null;
+      try {
+        insert(def('ai_chat_sessions'), {
+          ...row,
+          id,
+          title: String(row.title || '新会话'),
+          subject_id: subjectId && subjectIds.has(subjectId) ? subjectId : null,
+        });
+      } catch (error) { skip('ai_chat_sessions', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('ai_chat_messages').forEach((row, index) => {
+      const id = String(row?.id || `msg_import_${index + 1}`).trim();
+      const sessionId = String(row?.session_id || '').trim();
+      const content = String(row?.content || '');
+      if (!id) return;
+      if (!sessionIds.has(sessionId)) { skip('ai_chat_messages', id, `引用会话 ${sessionId || '空'} 不存在`, row); return; }
+      if (!content.trim() && !row?.meta) { skip('ai_chat_messages', id, '正文与 meta 都为空', row); return; }
+      try {
+        insert(def('ai_chat_messages'), { ...row, id, session_id: sessionId, role: String(row.role || 'assistant'), content });
+      } catch (error) { skip('ai_chat_messages', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    rowsOf('import_staging').forEach((row) => {
+      const id = String(row?.id || '').trim();
+      if (!id || row?.payload == null) { skip('import_staging', id, '缺少 id 或 payload', row); return; }
+      const status = STAGING_STATUS.has(row.status) ? row.status : 'pending';
+      const paperId = row.paper_id ? String(row.paper_id) : null;
+      const finalStatus = status === 'committed' && paperId && !paperIds.has(paperId) ? 'pending' : status;
+      try {
+        insert(def('import_staging'), {
+          ...row,
+          id,
+          status: finalStatus,
+          payload: row.payload,
+          paper_id: paperId,
+          committed_at: finalStatus === 'pending' ? null : (row.committed_at || null),
+        });
+      } catch (error) { skip('import_staging', id, `写入失败：${error?.message || error}`, row); }
+    });
+
+    // 英语学习插件旧表（迁移窗口内）：表可能已被删除，缺失时跳过并提示
+    ['translation_decks', 'translation_cards', 'translation_reviews', 'translation_wrong_book'].forEach((table) => {
+      const tableDef = def(table);
+      if (!tableDef) return;
+      const rows = rowsOf(table);
+      if (!rows.length) return;
+      let exists = true;
+      try {
+        db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get();
+      } catch {
+        exists = false;
+      }
+      if (!exists) {
+        warn(`主库已没有 ${table}（英语学习插件数据已独立存放），跳过 ${rows.length} 条历史记录`);
+        return;
+      }
+      rows.forEach((row) => {
+        const recordId = row?.id ?? row?.card_id ?? '';
+        try {
+          insert(tableDef, row);
+        } catch (error) {
+          skip(table, recordId, `写入失败：${error?.message || error}`, row);
+        }
+      });
+    });
+
+    db.prepare(`
+      UPDATE papers
+      SET question_count = (SELECT COUNT(*) FROM questions WHERE paper_id = papers.id)
+    `).run();
+    db.prepare(`
+      UPDATE ai_chat_sessions
+      SET message_count = (SELECT COUNT(*) FROM ai_chat_messages WHERE session_id = ai_chat_sessions.id),
+          last_message_at = (SELECT MAX(created_at) FROM ai_chat_messages WHERE session_id = ai_chat_sessions.id)
+    `).run();
+
+    const importAt = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at)
+      VALUES ('backup_meta', ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+    `).run(JSON.stringify({
+      version: Number(payload.version) || backupSchema.BACKUP_VERSION,
+      imported_at: importAt,
+      skipped: report.skipped.length,
+    }));
+  })();
+
+  normalizePaperProvinceData();
+
+  const stats = {};
+  backupSchema.TABLE_NAMES.forEach((name) => {
+    try {
+      stats[name] = db.prepare(`SELECT COUNT(*) AS c FROM ${name}`).get().c;
+    } catch {
+      // 插件类表尚未创建时按 0 计
+      stats[name] = 0;
+    }
+  });
+
+  return {
+    success: true,
+    imported_at: new Date().toISOString(),
+    version: Number(payload.version) || backupSchema.BACKUP_VERSION,
+    stats,
+    counters: report.counters,
+    skipped: report.skipped,
+    warnings: report.warnings,
+    clientState: options.clientState || payload.clientState || null,
+  };
+}
+
+function resetUserData(options = {}) {
   const clearedAt = new Date().toISOString();
+  const clearNotes = Boolean(options.clearNotes);
+  const clearStudyPlan = Boolean(options.clearStudyPlan);
+  const clearSubjects = Boolean(options.clearSubjects);
+  const scope = {
+    willClear: ['错题本', '练习记录', 'AI 会话与消息', '应用设置', '用户导入 / AI 生成的试卷与题目'],
+    willKeep: ['内置 / 官方试卷与题目'],
+  };
+  (clearNotes ? scope.willClear : scope.willKeep).push('全部笔记');
+  (clearStudyPlan ? scope.willClear : scope.willKeep).push('备考待办与模板');
+  (clearSubjects ? scope.willClear : scope.willKeep).push('科目体系与科目绑定');
+
   const savedPaperIds = db.prepare(`
     SELECT id FROM papers
     WHERE type IN (${USER_GENERATED_PAPER_TYPE_SQL})
@@ -4043,18 +4808,28 @@ function resetUserData() {
     const practiceRecords = db.prepare('DELETE FROM practice_records').run().changes;
     const aiChatMessages = db.prepare('DELETE FROM ai_chat_messages').run().changes;
     const aiChatSessions = db.prepare('DELETE FROM ai_chat_sessions').run().changes;
+    const analysisCache = db.prepare('DELETE FROM question_analysis_cache').run().changes;
     const appSettings = db.prepare('DELETE FROM app_settings').run().changes;
     const savedQuestions = deleteSavedQuestions ? deleteSavedQuestions.run(...savedPaperIds).changes : 0;
     const savedPapers = deleteSavedPapers ? deleteSavedPapers.run(...savedPaperIds).changes : 0;
+    const notes = clearNotes ? db.prepare('DELETE FROM notes').run().changes : 0;
+    const studyPlan = clearStudyPlan
+      ? db.prepare('DELETE FROM todo_instances').run().changes + db.prepare('DELETE FROM todo_templates').run().changes
+      : 0;
+    const subjects = clearSubjects ? db.prepare('DELETE FROM subjects').run().changes : 0;
 
     return {
       wrongQuestions,
       practiceRecords,
       aiChatMessages,
       aiChatSessions,
+      analysisCache,
       appSettings,
       savedQuestions,
       savedPapers,
+      notes,
+      studyPlan,
+      subjects,
     };
   })();
 
@@ -4069,6 +4844,9 @@ function resetUserData() {
       INNER JOIN papers p ON p.id = q.paper_id
       WHERE p.type NOT IN (${USER_GENERATED_PAPER_TYPE_SQL})
     `).get().c,
+    notes: clearNotes ? 0 : db.prepare('SELECT COUNT(*) AS c FROM notes').get().c,
+    studyPlan: clearStudyPlan ? 0 : db.prepare('SELECT COUNT(*) AS c FROM todo_instances').get().c,
+    subjects: clearSubjects ? 0 : db.prepare('SELECT COUNT(*) AS c FROM subjects').get().c,
   };
 
   return {
@@ -4076,6 +4854,7 @@ function resetUserData() {
     clearedAt,
     cleared,
     preserved,
+    scope,
   };
 }
 
@@ -4088,6 +4867,7 @@ function clearAllData() {
     db.prepare('DELETE FROM papers').run();
     db.prepare('DELETE FROM ai_chat_messages').run();
     db.prepare('DELETE FROM ai_chat_sessions').run();
+    db.prepare('DELETE FROM question_analysis_cache').run();
     db.prepare('DELETE FROM app_settings').run();
   })();
 
@@ -4109,8 +4889,15 @@ function getDatabase() {
   return db;
 }
 
+/** 仅测试用：显式传数据库路径，跳过 app.getPath；生产路径不受影响 */
+function initDatabaseForTest(dbPath) {
+  if (!dbPath) throw new Error('initDatabaseForTest 需要显式数据库路径');
+  return initDatabase(dbPath);
+}
+
 module.exports = {
   initDatabase,
+  initDatabaseForTest,
   getDatabase,
   closeDatabase,
   ...studyPlan,
@@ -4118,14 +4905,21 @@ module.exports = {
   getQuestionsByPaperId,
   getQuestionsByIds,
   updateQuestionAnswer,
+  updateQuestionTaxonomy,
+  updateQuestionContent,
   addQuestionAnswerImage,
   removeQuestionAnswerImage,
   savePracticeRecord,
   getPracticeRecords,
+  getPracticeRecordsPage,
+  repairPracticeRecords,
   addWrongQuestion,
+  readQuestionById,
   getWrongQuestions,
+  getWrongQuestionCategories,
   getWrongQuestionById,
   saveCustomWrongQuestion,
+  updateWrongQuestionTaxonomy,
   reviewWrongQuestion,
   removeWrongQuestion,
   getTodayReviewQueue,
@@ -4192,6 +4986,8 @@ module.exports = {
   saveAIChatSessionAnalysis,
   getQuestionAnalysisCache,
   saveQuestionAnalysisCache,
+  deleteQuestionAnalysisCache,
+  pruneQuestionAnalysisCache,
   getAIChatMessages,
   addAIChatMessage,
   updateAIChatMessageMeta,

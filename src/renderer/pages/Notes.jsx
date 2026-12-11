@@ -1,13 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDialog } from "../components/DialogProvider.jsx";
 import ObsidianSyncBar from "../components/ObsidianSyncBar.jsx";
+import AIMessageContent from "../components/AIMessageContent.jsx";
 import { NoteSubjectGrid, NoteTreeView } from "../components/NoteTree.jsx";
+import MathFigureDialog from "../components/MathFigureDialog.jsx";
+import { parseFigureSlots, replaceFirstSlot } from "../utils/mathFigure.js";
 
 const SOURCE_LABEL = {
   question: "题目",
   vocab: "词语",
   essay: "专业课",
   paper: "试卷",
+};
+
+const CLASSIFY_SELECT = {
+  padding: "4px 8px",
+  borderRadius: 7,
+  border: "1px solid var(--line)",
+  background: "var(--surface-soft)",
+  color: "var(--text)",
+  fontSize: 12,
 };
 
 function Icon({ path, size = 16 }) {
@@ -137,21 +149,38 @@ function MetaChips({ meta, compact = false }) {
   );
 }
 
+/** 编辑器里判断一篇笔记当前归属：与主进程 noteCategoryOf 保持一致 */
+function noteCategoryOf(note) {
+  const meta = note?.meta && typeof note.meta === "object" ? note.meta : {};
+  if (["inventory", "subject", "qa"].includes(meta.category)) return meta.category;
+  if (Array.isArray(meta.chapters) && meta.chapters.length) return "inventory";
+  const tags = Array.isArray(note?.tags) ? note.tags : [];
+  if (tags.includes("答疑笔记")) return "qa";
+  return "subject";
+}
+
 export default function Notes({ initialDraft = null, onBack }) {
   const dialog = useDialog();
+  const reqIdRef = useRef(0);
+  const didInitRef = useRef(false);
   const [notes, setNotes] = useState([]);
   const [tags, setTags] = useState([]);
   const [keyword, setKeyword] = useState("");
   const [activeTag, setActiveTag] = useState("");
+  const [allCount, setAllCount] = useState(0);
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(true);
   const [openingObs, setOpeningObs] = useState("");
   const [tree, setTree] = useState(null);
   const [treeLoading, setTreeLoading] = useState(true);
   const [activeSubjectId, setActiveSubjectId] = useState(null);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { setEditing(false); }, [selected?.id]);
 
   const load = useCallback(async (kw = keyword, tag = activeTag) => {
     if (!window.openexam?.note) return;
+    // 请求序号：快速改关键词/切标签时，只有最新一次响应能写回状态，避免旧结果覆盖新结果
+    const reqId = (reqIdRef.current += 1);
     const isSearch = kw.trim().length > 0;
     setLoading(true);
     if (!isSearch) setTreeLoading(true);
@@ -163,14 +192,20 @@ export default function Notes({ initialDraft = null, onBack }) {
         window.openexam.note.tags(),
         isSearch ? null : window.openexam.note.tree(),
       ]);
+      if (reqId !== reqIdRef.current) return;
       setNotes(res?.items || []);
       setTags(Array.isArray(tagList) ? tagList : []);
       if (treeRes) setTree(treeRes);
+      // 「全部」计数用未按标签过滤的总数；仅在不带标签的非搜索加载时更新
+      if (!isSearch && !tag) setAllCount(Number(res?.total) || (res?.items?.length || 0));
     } catch (error) {
+      if (reqId !== reqIdRef.current) return;
       console.error("加载笔记失败:", error);
     } finally {
-      setLoading(false);
-      setTreeLoading(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+        setTreeLoading(false);
+      }
     }
   }, [keyword, activeTag]);
 
@@ -181,8 +216,9 @@ export default function Notes({ initialDraft = null, onBack }) {
 
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 搜索输入防抖
+  // 搜索输入防抖（首次挂载已由上面的 effect 立即加载，这里跳过第一次，避免重复请求）
   useEffect(() => {
+    if (!didInitRef.current) { didInitRef.current = true; return; }
     const timer = setTimeout(() => load(keyword, activeTag), 220);
     return () => clearTimeout(timer);
   }, [keyword, activeTag]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -303,7 +339,7 @@ export default function Notes({ initialDraft = null, onBack }) {
   const flatMode = searching || Boolean(activeTag);
 
   return (
-    <div className="notes-page">
+    <div className="notes-page notes-page--split">
       <header className="notes-head">
         <div>
           <h1>笔记</h1>
@@ -322,6 +358,8 @@ export default function Notes({ initialDraft = null, onBack }) {
         </div>
       </header>
 
+      <div className="notes-split">
+      <div className="notes-split-main">
       <div className="notes-toolbar">
         <div className="notes-search">
           <Icon path={SearchIcon} size={15} />
@@ -343,7 +381,7 @@ export default function Notes({ initialDraft = null, onBack }) {
             className={`notes-tag${activeTag ? "" : " is-active"}`}
             onClick={() => setActiveTag("")}
           >
-            全部 <em>{notes.length}</em>
+            全部 <em>{allCount}</em>
           </button>
           {tags.map(({ tag, count }) => (
             <button
@@ -427,13 +465,6 @@ export default function Notes({ initialDraft = null, onBack }) {
             ))}
           </div>
         )
-      ) : activeSubject ? (
-        <NoteTreeView
-          key={activeSubject.id || "unbound"}
-          subject={activeSubject}
-          onBack={() => setActiveSubjectId(null)}
-          onOpenNote={openNoteById}
-        />
       ) : (
         <NoteSubjectGrid
           subjects={tree?.subjects || []}
@@ -442,20 +473,204 @@ export default function Notes({ initialDraft = null, onBack }) {
         />
       )}
 
-      {selected && (
-        <NoteEditor
-          note={selected}
-          onClose={() => setSelected(null)}
-          onSaved={handleSaved}
-        />
-      )}
+      </div>
+
+      <section className="notes-split-detail">
+        {activeSubject && !flatMode ? (
+          <div className="notes-workspace">
+            <div className="notes-workspace-head">
+              <button
+                type="button"
+                className="notes-ghost note-workspace-back"
+                onClick={() => { setActiveSubjectId(null); setSelected(null); }}
+              >
+                ← 返回笔记书
+              </button>
+              <span className="notes-workspace-title">{activeSubject.name}</span>
+            </div>
+            <div className="notes-workspace-body">
+              <div className="notes-workspace-tree">
+                <NoteTreeView
+                  key={activeSubject.id || "unbound"}
+                  subject={activeSubject}
+                  onBack={() => { setActiveSubjectId(null); setSelected(null); }}
+                  onOpenNote={openNoteById}
+                />
+              </div>
+              {selected ? (
+                <div className="notes-workspace-doc">
+                  {editing ? (
+                    <NoteEditor inline note={selected} onClose={() => setEditing(false)} onSaved={handleSaved} />
+                  ) : (
+                    <NoteReader note={selected} onEdit={() => setEditing(true)} onClose={() => setSelected(null)} onDelete={() => removeNote(selected)} onClassified={async () => { if (selected?.id) await openNoteById(selected.id); load(); }} />
+                  )}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : selected ? (
+          editing ? (
+            <NoteEditor inline note={selected} onClose={() => setEditing(false)} onSaved={handleSaved} />
+          ) : (
+            <NoteReader note={selected} onEdit={() => setEditing(true)} onClose={() => setSelected(null)} onDelete={() => removeNote(selected)} onClassified={async () => { if (selected?.id) await openNoteById(selected.id); load(); }} />
+          )
+        ) : (
+          <div className="notes-detail-empty">
+            <strong>选择一篇笔记</strong>
+            <span>点左侧科目进入后选择笔记，在这里直接阅读。</span>
+          </div>
+        )}
+      </section>
+      </div>
     </div>
   );
 }
 
 /* ------------------------------------------------------------ 笔记编辑器 */
 
-export function NoteEditor({ note, onClose, onSaved }) {
+function noteStats(text) {
+  const source = String(text || "");
+  const chars = source.replace(/\s/g, "").length;
+  const words = source.trim() ? source.trim().split(/\s+/).filter(Boolean).length : 0;
+  return { chars, words };
+}
+
+function fmtDate(value) {
+  const d = value ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+// 笔记分类控件：归属学科 → 类别 → 章节，改动即落库（阅读页顶栏直接改分类用）
+function NoteClassify({ note, onSaved }) {
+  const [subjects, setSubjects] = useState([]);
+  const [modules, setModules] = useState([]);
+  const [category, setCategory] = useState(() => noteCategoryOf(note));
+  const [subjectId, setSubjectId] = useState(note?.subjectId || "");
+  const [moduleNo, setModuleNo] = useState(() => (Number(note?.meta?.moduleNo) > 0 ? Number(note.meta.moduleNo) : 0));
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const list = await window.openexam?.subject?.list?.();
+        if (alive) setSubjects(Array.isArray(list) ? list : []);
+      } catch { /* ignore */ }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    if (!subjectId) { setModules([]); return undefined; }
+    (async () => {
+      try {
+        const res = await window.openexam?.note?.modules?.(subjectId);
+        if (alive && res?.success) setModules(Array.isArray(res.modules) ? res.modules : []);
+      } catch { /* ignore */ }
+    })();
+    return () => { alive = false; };
+  }, [subjectId]);
+
+  const persist = async (next) => {
+    if (busy) return;
+    const nSubject = next.subjectId !== undefined ? next.subjectId : subjectId;
+    const nCategory = next.category !== undefined ? next.category : category;
+    const nModuleNo = next.moduleNo !== undefined ? next.moduleNo : moduleNo;
+    setBusy(true);
+    try {
+      const chosen = (modules || []).find((m) => m.no === nModuleNo) || null;
+      const nextMeta = {
+        ...(note?.meta || {}),
+        category: nCategory,
+        moduleManual: true,
+        moduleNo: chosen ? chosen.no : null,
+        module: chosen ? chosen.title : "",
+      };
+      await window.openexam.note.save({ id: note.id, subjectId: nSubject || null, meta: nextMeta });
+      onSaved?.();
+    } catch { /* 写库失败时保持界面原样 */ } finally { setBusy(false); }
+  };
+
+  if (noteCategoryOf(note) === "inventory" && category === "inventory") {
+    return <span className="note-reader-classify-hint" style={{ fontSize: 11, color: "var(--muted)" }}>知识清单</span>;
+  }
+
+  const SEL = {
+    padding: "3px 6px", borderRadius: 6, border: "1px solid var(--line)",
+    background: "var(--surface-soft)", color: "var(--text)", fontSize: 11.5, maxWidth: 148,
+  };
+  return (
+    <span className="note-reader-classify" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <select
+        value={subjectId}
+        onChange={(e) => { const v = e.target.value; setSubjectId(v); setModuleNo(0); persist({ subjectId: v, moduleNo: 0 }); }}
+        style={SEL} title="归属学科" disabled={busy}
+      >
+        <option value="">未绑定学科</option>
+        {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+      </select>
+      <select
+        value={category}
+        onChange={(e) => { const v = e.target.value; setCategory(v); persist({ category: v }); }}
+        style={SEL} title="笔记类别" disabled={busy}
+      >
+        <option value="subject">学科笔记</option>
+        <option value="qa">答疑笔记</option>
+      </select>
+      {subjectId ? (
+        <select
+          value={moduleNo}
+          onChange={(e) => { const v = Number(e.target.value); setModuleNo(v); persist({ moduleNo: v }); }}
+          style={{ ...SEL, maxWidth: 190 }} title="所属章节" disabled={busy}
+        >
+          <option value={0}>未归类（不指定章节）</option>
+          {modules.map((m) => <option key={m.no} value={m.no}>{m.no}. {m.title}</option>)}
+        </select>
+      ) : null}
+    </span>
+  );
+}
+
+// 纯文档阅读器：Obsidian 风格浏览（无编辑器外壳），编辑时再切回 NoteEditor
+export function NoteReader({ note, onEdit, onClose, onDelete, onClassified }) {
+  const content = note?.content || "";
+  const { chars, words } = noteStats(content);
+  const tags = Array.isArray(note?.tags) ? note.tags : [];
+  const date = fmtDate(note?.updatedAt);
+  const openObsidian = () => { try { window.openexam?.obsidian?.openNote?.(note.id); } catch { /* 忽略 */ } };
+  return (
+    <div className="note-reader">
+      <div className="note-reader-bar">
+        <span className="note-reader-crumb" title={note?.title || ""}>{note?.title || "未命名笔记"}</span>
+        <div className="note-reader-actions" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <NoteClassify note={note} onSaved={onClassified} />
+          <button type="button" className="note-reader-btn" onClick={onEdit}>编辑</button>
+          <button type="button" className="note-reader-btn" onClick={openObsidian}>在 Obsidian 打开</button>
+          {onDelete ? (
+            <button type="button" className="note-reader-btn" style={{ color: "var(--danger, #e5484d)" }} onClick={onDelete}>删除</button>
+          ) : null}
+          <button type="button" className="note-reader-btn note-reader-close" onClick={onClose}>关闭</button>
+        </div>
+      </div>
+      <article className="note-reader-doc">
+        {content.trim()
+          ? <AIMessageContent content={content} />
+          : <p className="note-reader-empty">还没有内容，点「编辑」开始写。</p>}
+      </article>
+      <div className="note-reader-status">
+        <span>{words} 个词</span>
+        <span>{chars} 个字符</span>
+        {tags.length ? <span>{tags.map((t) => `#${t}`).join(" ")}</span> : null}
+        <span className="note-reader-status-right">{date}</span>
+      </div>
+    </div>
+  );
+}
+
+export function NoteEditor({ note, onClose, onSaved, inline = false }) {
   // 草稿也可能没有 ID（比如从题目页带过来的 draft），这里先定下来，图片才有归属目录
   const noteId = useMemo(() => note.id || genNoteId(), [note.id]);
   const [content, setContent] = useState(note.content || "");
@@ -469,10 +684,53 @@ export function NoteEditor({ note, onClose, onSaved }) {
   const [hint, setHint] = useState("");
   const [hintTone, setHintTone] = useState("idle");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [preview, setPreview] = useState(Boolean(inline));
+  const [figureOpen, setFigureOpen] = useState(false);
+  // 笔记分类（归属学科 / 学科笔记·答疑笔记 / 章节）：默认取当前归属，用户手动改过后不再被自动匹配改回
+  const [category, setCategory] = useState(() => noteCategoryOf(note));
+  const [subjectId, setSubjectId] = useState(note.subjectId || "");
+  const [subjects, setSubjects] = useState([]);
+  const [moduleNo, setModuleNo] = useState(() => (Number(note.meta?.moduleNo) > 0 ? Number(note.meta.moduleNo) : 0));
+  const [subjectModules, setSubjectModules] = useState([]);
+  const [classifyTouched, setClassifyTouched] = useState(false);
   const areaRef = useRef(null);
   const fileInputRef = useRef(null);
 
+  // 全部学科：让未绑定学科的笔记也能在这里直接选学科，从而解锁「所属章节」
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const list = await window.openexam?.subject?.list?.();
+        if (alive) setSubjects(Array.isArray(list) ? list : []);
+      } catch { /* 读取失败就不显示学科下拉 */ }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // 拉取所选学科的知识清单章节模块，供「所属章节」下拉
+  useEffect(() => {
+    let alive = true;
+    if (!subjectId) { setSubjectModules([]); return undefined; }
+    (async () => {
+      try {
+        const res = await window.openexam?.note?.modules?.(subjectId);
+        if (alive && res?.success) setSubjectModules(Array.isArray(res.modules) ? res.modules : []);
+      } catch { /* 读取失败就只显示未归类 */ }
+    })();
+    return () => { alive = false; };
+  }, [subjectId]);
+
+  // AI 整理 / 撤销后 meta 变化：未手动改过时同步显示最新分类
+  useEffect(() => {
+    if (classifyTouched) return;
+    setCategory(noteCategoryOf({ meta, tags: String(tagInput || "").split(/\s+/).filter(Boolean) }));
+    setModuleNo(Number(meta?.moduleNo) > 0 ? Number(meta.moduleNo) : 0);
+  }, [meta, classifyTouched]);
+
   const attachments = useMemo(() => collectImages(content), [content]);
+  const figureSlots = useMemo(() => parseFigureSlots(content), [content]);
 
   useEffect(() => {
     areaRef.current?.focus();
@@ -483,8 +741,13 @@ export function NoteEditor({ note, onClose, onSaved }) {
   const dirty = useMemo(
     () => content !== (note.content || "")
       || tagInput !== (note.tags || []).join(" ")
-      || JSON.stringify(meta) !== JSON.stringify(note.meta || null),
-    [content, tagInput, meta, note]
+      // 只改标题也必须算未保存（DEF-023）
+      || String(titleOverride || "") !== String(note.meta?.title || "")
+      || JSON.stringify(meta) !== JSON.stringify(note.meta || null)
+      || category !== noteCategoryOf(note)
+      || moduleNo !== (Number(note.meta?.moduleNo) > 0 ? Number(note.meta.moduleNo) : 0)
+      || String(subjectId || "") !== String(note.subjectId || ""),
+    [content, tagInput, meta, note, titleOverride, category, moduleNo, subjectId]
   );
 
   /** 只写库、不关闭编辑器：编辑器里点「在 Obsidian 中打开」时先落盘用 */
@@ -494,36 +757,66 @@ export function NoteEditor({ note, onClose, onSaved }) {
     if (!nextMeta.category) {
       nextMeta.category = Array.isArray(nextMeta.chapters) && nextMeta.chapters.length ? 'inventory' : 'subject';
     }
+    // 用户手动改过分类：写入手选类别与章节，并打上 moduleManual，
+    // 避免保存后的模糊匹配把用户的选择（尤其「未归类」）覆盖掉
+    if (category !== 'inventory') {
+      nextMeta.category = category;
+      if (classifyTouched) {
+        const chosen = subjectModules.find((module) => module.no === moduleNo) || null;
+        nextMeta.moduleManual = true;
+        nextMeta.moduleNo = chosen ? chosen.no : null;
+        nextMeta.module = chosen ? chosen.title : '';
+      }
+    }
     return window.openexam.note.save({
       id: noteId,
       title: titleOverride || undefined,
       content,
       tags: tagInput,
       meta: nextMeta,
-      subjectId: note.subjectId || undefined,
+      subjectId: subjectId || null,
       sourceType: note.sourceType,
       sourceId: note.sourceId,
       sourceLabel: note.sourceLabel,
       pinned: note.pinned,
     });
-  }, [noteId, content, tagInput, meta, titleOverride, note]);
+  }, [noteId, content, tagInput, meta, titleOverride, note, category, classifyTouched, subjectModules, moduleNo, subjectId]);
 
   const save = useCallback(async () => {
-    if (!content.trim()) { onClose(); return; }
+    if (!content.trim() && !dirty) { onClose(); return; }
     setSaving(true);
+    setSaveError("");
     try {
       await flush();
       onSaved();
     } catch (error) {
+      // 保存失败保留编辑器与草稿，并给出可读提示（DEF-011）
+      setSaveError(`保存失败：${error?.message || error}。内容仍在编辑器中，可重试。`);
       console.error("保存笔记失败:", error);
+    } finally {
       setSaving(false);
     }
-  }, [content, flush, onClose, onSaved]);
+  }, [content, dirty, flush, onClose, onSaved]);
+
+  const applyFigureResults = useCallback((items) => {
+    if (!items || !items.length) return;
+    setContent((prev) => {
+      let next = prev;
+      for (const item of items) next = replaceFirstSlot(next, item.raw, item.markdown);
+      return next;
+    });
+    setHint(`已生成 ${items.length} 张配图`);
+    setHintTone('ok');
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); save(); }
-      if (e.key === "Escape" && !dirty) onClose();
+      // 有未保存修改时 Esc 先保存，避免静默丢掉标题/正文修改
+      if (e.key === "Escape") {
+        if (dirty) save();
+        else onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -538,6 +831,12 @@ export function NoteEditor({ note, onClose, onSaved }) {
 
   /** 在光标处插入文本（图片 markdown 走这里） */
   const insertAtCursor = useCallback((text) => {
+    // 预览模式下没有 textarea：先切回编辑，等 DOM 挂好再插入
+    if (preview) {
+      setPreview(false);
+      setContent((prev) => `${prev.replace(/\s*$/, "")}\n\n${text}\n`);
+      return;
+    }
     const el = areaRef.current;
     const start = el ? (el.selectionStart ?? el.value.length) : null;
     const end = el ? (el.selectionEnd ?? start) : null;
@@ -556,7 +855,7 @@ export function NoteEditor({ note, onClose, onSaved }) {
         el.selectionStart = el.selectionEnd = pos;
       });
     }
-  }, []);
+  }, [preview]);
 
   /** 粘贴截图 / 拖入文件 / 选文件，最终都走这里 */
   const uploadFiles = useCallback(async (files) => {
@@ -719,9 +1018,12 @@ export function NoteEditor({ note, onClose, onSaved }) {
   const tutored = !!meta?.ai;
 
   return (
-    <div className="note-editor-scrim" onClick={() => (dirty ? save() : onClose())}>
+    <div
+      className={`note-editor-scrim${inline ? " note-editor-scrim--inline" : ""}`}
+      onClick={inline ? undefined : () => (dirty ? save() : onClose())}
+    >
       <div
-        className={`note-editor${dragOver ? " is-dragover" : ""}`}
+        className={`note-editor${inline ? " note-editor--inline" : ""}${dragOver ? " is-dragover" : ""}`}
         onClick={(e) => e.stopPropagation()}
         onDragOver={(e) => { e.preventDefault(); if (!dragOver) setDragOver(true); }}
         onDragLeave={(e) => {
@@ -736,14 +1038,45 @@ export function NoteEditor({ note, onClose, onSaved }) {
           </div>
         )}
 
-        <textarea
-          ref={areaRef}
-          className="note-editor-area"
-          value={content}
-          placeholder="第一行会成为标题。&#10;&#10;想到什么写什么 —— 错因、易混知识点、专业课复盘。&#10;截图可以直接粘贴进来，也能把图片拖到这儿。&#10;写完点「AI 助教整理」，它会补小标题、归到考点、生成可跳转的知识地图。"
-          onChange={(e) => setContent(e.target.value)}
-          onPaste={handlePaste}
-        />
+        {saveError ? (
+          <div style={{ margin: "0 0 10px 0", padding: "8px 12px", borderRadius: 8, background: "var(--danger-soft)", color: "var(--danger)", fontSize: 12, display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ flex: 1 }}>{saveError}</span>
+            <button type="button" onClick={save} disabled={saving} style={{ padding: "3px 10px", borderRadius: 6, border: "1px solid var(--danger)", background: "transparent", color: "var(--danger)", cursor: saving ? "wait" : "pointer" }}>{saving ? "保存中…" : "重试"}</button>
+          </div>
+        ) : null}
+
+        <div className="note-editor-modes">
+          <div className="note-editor-modes-tabs">
+            <button
+              type="button"
+              className={preview ? "" : "is-active"}
+              onClick={() => setPreview(false)}
+            >编辑</button>
+            <button
+              type="button"
+              className={preview ? "is-active" : ""}
+              onClick={() => setPreview(true)}
+            >预览</button>
+          </div>
+          <span className="note-editor-modes-hint">
+            {preview ? "图片点击可放大；公式按 LaTeX 渲染" : "支持 Markdown、$...$ 公式与图片"}
+          </span>
+        </div>
+
+        {preview ? (
+          <div className="note-editor-area note-editor-preview">
+            {content.trim() ? <AIMessageContent content={content} /> : <p className="note-editor-preview-empty">还没有内容。</p>}
+          </div>
+        ) : (
+          <textarea
+            ref={areaRef}
+            className="note-editor-area"
+            value={content}
+            placeholder="第一行会成为标题。&#10;&#10;想到什么写什么 —— 错因、易混知识点、专业课复盘。&#10;截图可以直接粘贴进来，也能把图片拖到这儿。&#10;写完点「AI 助教整理」，它会补小标题、归到考点、生成可跳转的知识地图。"
+            onChange={(e) => setContent(e.target.value)}
+            onPaste={handlePaste}
+          />
+        )}
 
         <div className="note-attachments">
           <button
@@ -807,7 +1140,62 @@ export function NoteEditor({ note, onClose, onSaved }) {
           {tutored && (
             <button type="button" className="note-tutor-ghost" onClick={openMap}>看知识地图</button>
           )}
+          {figureSlots.length > 0 && (
+            <button type="button" className="note-tutor-ghost" onClick={() => setFigureOpen(true)}>
+              <Icon path={ImageIcon} size={13} />
+              <span>生成讲义配图 ({figureSlots.length})</span>
+            </button>
+          )}
           {hint && <span className="note-tutor-hint" data-tone={hintTone}>{hint}</span>}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", margin: "6px 2px 8px" }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--muted)" }}>分类</span>
+          {category === "inventory" ? (
+            <span style={{ fontSize: 11.5, color: "var(--muted)" }}>知识清单（整本科目入口，不参与章节归类）</span>
+          ) : (
+            <>
+              <select
+                value={subjectId}
+                onChange={(e) => { setSubjectId(e.target.value); setModuleNo(0); setClassifyTouched(true); }}
+                style={CLASSIFY_SELECT}
+                title="归属学科"
+              >
+                <option value="">未绑定学科</option>
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+              <select
+                value={category}
+                onChange={(e) => { setCategory(e.target.value); setClassifyTouched(true); }}
+                style={CLASSIFY_SELECT}
+                title="笔记类别"
+              >
+                <option value="subject">学科笔记</option>
+                <option value="qa">答疑笔记</option>
+              </select>
+              {subjectId ? (
+                subjectModules.length ? (
+                  <select
+                    value={moduleNo}
+                    onChange={(e) => { setModuleNo(Number(e.target.value)); setClassifyTouched(true); }}
+                    style={CLASSIFY_SELECT}
+                    title="所属章节（知识清单模块）"
+                  >
+                    <option value={0}>未归类（不指定章节）</option>
+                    {subjectModules.map((m) => (
+                      <option key={m.no} value={m.no}>{m.no}. {m.title}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <span style={{ fontSize: 11, color: "var(--muted)" }}>该学科还没有知识清单，先在「科目」上传教材生成清单，才能按章节归类</span>
+                )
+              ) : (
+                <span style={{ fontSize: 11, color: "var(--muted)" }}>选择归属学科后可选章节</span>
+              )}
+            </>
+          )}
         </div>
 
         <MetaChips meta={meta} />
@@ -820,12 +1208,20 @@ export function NoteEditor({ note, onClose, onSaved }) {
             onChange={(e) => setTagInput(e.target.value)}
           />
           <span className="note-editor-count">{wordCount} 字</span>
-          <button type="button" className="note-editor-cancel" onClick={onClose}>取消</button>
+          <button type="button" className="note-editor-cancel" onClick={() => (dirty ? save() : onClose())}>{dirty ? "保存并关闭" : "关闭"}</button>
           <button type="button" className="note-editor-save" disabled={saving || !content.trim()} onClick={save}>
             {saving ? "保存中…" : "保存"}
             <kbd>⌘S</kbd>
           </button>
         </div>
+
+        <MathFigureDialog
+          open={figureOpen}
+          slots={figureSlots}
+          noteId={noteId}
+          onClose={(items) => { setFigureOpen(false); applyFigureResults(items); }}
+          onDone={(items) => { setFigureOpen(false); applyFigureResults(items); }}
+        />
       </div>
     </div>
   );

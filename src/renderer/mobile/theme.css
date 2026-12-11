@@ -1,0 +1,173 @@
+@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=DM+Sans:wght@400;500;700&display=swap");
+
+/* 移动端统一主题令牌：色板 / 字体 / 圆角 / 间距，对齐桌面端深色教育应用。
+   默认深色（#1e1e24 底 + #4caf50 绿），浅色通过 data-theme="light" 切换，键 openexam_theme。 */
+
+:root {
+  /* 画布与表面 */
+  --m-bg: #1e1e24;
+  --m-bg-soft: #1a1a1f;
+  --m-card: #2d2d35;
+  --m-card-2: #35353d;
+  --m-card-elevated: #2d2d35;
+  --m-line: #333333;
+  --m-line-strong: #444444;
+
+  /* 文本 */
+  --m-text: #ffffff;
+  --m-muted: #a0a0a0;
+  --m-muted-2: #707070;
+
+  /* 主色与语义色 */
+  --m-accent: #4caf50;
+  --m-accent-deep: #388e3c;
+  --m-accent-soft: rgba(76, 175, 80, 0.16);
+  --m-accent-line: rgba(76, 175, 80, 0.40);
+  --m-accent-glow: rgba(76, 175, 80, 0.35);
+  --m-on-accent: #ffffff;
+  --m-green: #81c784;
+  --m-amber: #ffb74d;
+  --m-red: #e57373;
+  --m-sky: #64b5f6;
+  --m-violet: #ba68c8;
+  --m-warning: #ffb74d;
+
+  --m-success-soft: rgba(76, 175, 80, 0.16);
+  --m-warning-soft: rgba(255, 183, 77, 0.16);
+  --m-warning-line: rgba(255, 183, 77, 0.30);
+  --m-danger-soft: rgba(229, 115, 115, 0.16);
+  --m-danger-line: rgba(229, 115, 115, 0.30);
+  --m-sky-soft: rgba(100, 181, 246, 0.16);
+  --m-violet-soft: rgba(186, 104, 200, 0.16);
+  --m-neutral-soft: rgba(255, 255, 255, 0.05);
+
+  /* 结构层 */
+  --m-overlay: rgba(30, 30, 36, 0.92);
+  --m-track: rgba(255, 255, 255, 0.08);
+  --m-panel-grad: linear-gradient(160deg, #2d2d35, #1e1e24);
+  --m-avatar-grad: linear-gradient(135deg, #4caf50, #388e3c);
+  --m-avatar-ink: #ffffff;
+  --m-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+
+  /* 字体 */
+  --m-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --m-display: "Poppins", var(--m-sans);
+  --m-serif: var(--m-display);
+  --m-mono: "SF Mono", "Cascadia Mono", Consolas, Monaco, monospace;
+
+  /* 圆角与间距 */
+  --m-radius-xs: 6px;
+  --m-radius-sm: 8px;
+  --m-radius-md: 12px;
+  --m-radius-lg: 16px;
+  --m-radius-xl: 20px;
+  --m-radius-pill: 999px;
+  --m-sp-1: 4px;
+  --m-sp-2: 8px;
+  --m-sp-3: 12px;
+  --m-sp-4: 16px;
+  --m-sp-5: 20px;
+  --m-sp-6: 24px;
+
+  /* 字号 / 阴影 / 动效 */
+  --m-fs-xs: 11px;
+  --m-fs-sm: 12px;
+  --m-fs-base: 13px;
+  --m-fs-md: 14px;
+  --m-fs-lg: 16px;
+  --m-fs-xl: 20px;
+  --m-fs-2xl: 24px;
+  --m-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --m-elevation-2: 0 8px 20px rgba(0, 0, 0, 0.3);
+  --m-elevation-3: 0 20px 44px rgba(0, 0, 0, 0.4);
+  --m-focus-ring: 0 0 0 3px rgba(76, 175, 80, 0.24);
+  --m-dur-1: 120ms;
+  --m-dur-2: 200ms;
+  --m-dur-3: 320ms;
+  --m-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --m-bg: #ffffff;
+  --m-bg-soft: #f5f7fa;
+  --m-card: #ffffff;
+  --m-card-2: #f9fafb;
+  --m-card-elevated: #ffffff;
+  --m-line: #e5e7eb;
+  --m-line-strong: #d1d5db;
+
+  --m-text: #1f2937;
+  --m-muted: #6b7280;
+  --m-muted-2: #9ca3af;
+
+  --m-accent: #10b981;
+  --m-accent-deep: #059669;
+  --m-accent-soft: rgba(16, 185, 129, 0.10);
+  --m-accent-line: rgba(16, 185, 129, 0.30);
+  --m-accent-glow: rgba(16, 185, 129, 0.22);
+  --m-on-accent: #ffffff;
+  --m-green: #10b981;
+  --m-amber: #f59e0b;
+  --m-red: #ef4444;
+  --m-sky: #3b82f6;
+  --m-violet: #8b5cf6;
+  --m-warning: #f59e0b;
+
+  --m-success-soft: rgba(16, 185, 129, 0.10);
+  --m-warning-soft: rgba(245, 158, 11, 0.12);
+  --m-warning-line: rgba(245, 158, 11, 0.30);
+  --m-danger-soft: rgba(239, 68, 68, 0.12);
+  --m-danger-line: rgba(239, 68, 68, 0.30);
+  --m-sky-soft: rgba(59, 130, 246, 0.10);
+  --m-violet-soft: rgba(139, 92, 246, 0.10);
+  --m-neutral-soft: rgba(31, 41, 55, 0.04);
+
+  --m-overlay: rgba(255, 255, 255, 0.90);
+  --m-track: rgba(31, 41, 55, 0.08);
+  --m-panel-grad: linear-gradient(160deg, #ffffff, #f9fafb);
+  --m-avatar-grad: linear-gradient(135deg, #10b981, #059669);
+  --m-avatar-ink: #ffffff;
+  --m-shadow: 0 8px 24px rgba(31, 41, 55, 0.06);
+  --m-elevation-1: 0 1px 2px rgba(31, 41, 55, 0.04);
+  --m-elevation-2: 0 8px 20px rgba(31, 41, 55, 0.06);
+  --m-elevation-3: 0 20px 44px rgba(31, 41, 55, 0.08);
+  --m-focus-ring: 0 0 0 3px rgba(16, 185, 129, 0.22);
+
+  color-scheme: light;
+}
+
+html,
+body,
+#mobile-root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--m-bg);
+  color: var(--m-text);
+  font-family: var(--m-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 主题切换：手机顶栏与平板顶栏共用 */
+.m-theme-toggle {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border: 1px solid var(--m-line-strong);
+  border-radius: 10px;
+  background: var(--m-card);
+  color: var(--m-muted);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.m-theme-toggle:active { background: var(--m-bg-soft); color: var(--m-accent); }

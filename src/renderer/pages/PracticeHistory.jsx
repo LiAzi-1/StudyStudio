@@ -13,35 +13,66 @@ export default function PracticeHistory({ onBack, onOpenRecord }) {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({ total: 0, avgAccuracy: 0, totalTime: 0 });
   const [filter, setFilter] = useState('all');
+  const [loadError, setLoadError] = useState('');
+  const [badRecords, setBadRecords] = useState([]);
+  const [repairing, setRepairing] = useState(false);
+
+  const loadRecords = async () => {
+    if (!window.openexam?.db) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError('');
+    try {
+      let allRecords = [];
+      if (window.openexam.db.getPracticeRecordsPage) {
+        const page = await window.openexam.db.getPracticeRecordsPage({ limit: 500, offset: 0 });
+        allRecords = page?.items || [];
+        setBadRecords(Array.isArray(page?.badRecords) ? page.badRecords : []);
+      } else {
+        allRecords = await window.openexam.db.getPracticeRecords();
+        setBadRecords([]);
+      }
+      const data = (allRecords || []).filter((record) => {
+        const status = String(record?.status || '').toLowerCase();
+        return ['completed', 'ongoing', 'paused', 'awaiting_review'].includes(status);
+      });
+      setRecords(data || []);
+
+      const completed = data.filter((r) => String(r.status).toLowerCase() === 'completed');
+      if (completed.length > 0) {
+        const total = completed.length;
+        const avgAccuracy = Math.round(completed.reduce((sum, r) => sum + (r.accuracy || 0), 0) / total);
+        const totalTime = completed.reduce((sum, r) => sum + (r.duration || 0), 0);
+        setStats({ total, avgAccuracy, totalTime });
+      } else {
+        setStats({ total: 0, avgAccuracy: 0, totalTime: 0 });
+      }
+    } catch (err) {
+      // 查询失败不能表现为「没有记录」：保留上一次成功列表并给出重试入口
+      setLoadError(err?.message || '练习记录读取失败，请检查数据库后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const loadRecords = async () => {
-      if (!window.openexam?.db) {
-        setLoading(false);
-        return;
-      }
-      try {
-        const allRecords = await window.openexam.db.getPracticeRecords();
-        const data = (allRecords || []).filter((record) => {
-          const status = String(record?.status || '').toLowerCase();
-          return ['completed', 'ongoing', 'paused', 'awaiting_review'].includes(status);
-        });
-        setRecords(data || []);
-
-        const completed = data.filter((r) => String(r.status).toLowerCase() === 'completed');
-        if (completed.length > 0) {
-          const total = completed.length;
-          const avgAccuracy = Math.round(completed.reduce((sum, r) => sum + (r.accuracy || 0), 0) / total);
-          const totalTime = completed.reduce((sum, r) => sum + (r.duration || 0), 0);
-          setStats({ total, avgAccuracy, totalTime });
-        }
-      } catch (err) {
-        console.error('加载练习记录失败:', err);
-      }
-      setLoading(false);
-    };
     loadRecords();
   }, []);
+
+  const handleRepair = async () => {
+    if (!window.openexam?.db?.repairPracticeRecords) return;
+    setRepairing(true);
+    try {
+      await window.openexam.db.repairPracticeRecords({ ids: badRecords.map((item) => item.id) });
+      await loadRecords();
+    } catch (err) {
+      setLoadError(err?.message || '修复练习记录失败');
+    } finally {
+      setRepairing(false);
+    }
+  };
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '-';
@@ -83,6 +114,17 @@ export default function PracticeHistory({ onBack, onOpenRecord }) {
     return <div className="history-page"><div className="loading-state">加载中...</div></div>;
   }
 
+  if (loadError && records.length === 0) {
+    return (
+      <div className="history-page">
+        <div className="loading-state" style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+          <span style={{ color: 'var(--danger)' }}>练习历史加载失败：{loadError}</span>
+          <button type="button" onClick={loadRecords} style={{ padding: '6px 14px', borderRadius: 6, border: '1px solid var(--accent)', background: 'transparent', color: 'var(--accent)', cursor: 'pointer' }}>重试</button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="history-page">
       <div className="history-header">
@@ -94,6 +136,20 @@ export default function PracticeHistory({ onBack, onOpenRecord }) {
         </button>
         <h2>练习历史</h2>
       </div>
+
+      {loadError && records.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', marginBottom: 12, borderRadius: 8, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 12 }}>
+          <span>本次刷新失败（{loadError}），当前显示上次成功加载的记录。</span>
+          <button type="button" onClick={loadRecords} style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--warning)', background: 'transparent', color: 'var(--warning)', cursor: 'pointer' }}>重试</button>
+        </div>
+      )}
+
+      {badRecords.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', marginBottom: 12, borderRadius: 8, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 12 }}>
+          <span>{badRecords.length} 条记录数据异常（答题明细无法解析），可修复后继续查看。</span>
+          <button type="button" onClick={handleRepair} disabled={repairing} style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--warning)', background: 'transparent', color: 'var(--warning)', cursor: repairing ? 'wait' : 'pointer', opacity: repairing ? 0.7 : 1 }}>{repairing ? '修复中…' : '修复数据'}</button>
+        </div>
+      )}
 
       <div className="history-stats">
         <div className="hs-card">

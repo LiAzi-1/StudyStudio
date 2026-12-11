@@ -23,6 +23,96 @@ function toNumber(raw, fallback = NaN) {
   return Number.isFinite(value) ? value : fallback;
 }
 
+/** 全角数字/符号转半角、去空白，便于识别 "３０°" 这类模型输出 */
+function normalizeNumericText(raw) {
+  return String(raw ?? '')
+    .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\uFF0B/g, '+')
+    .replace(/[\uFF0D\u2212]/g, '-')
+    .replace(/[\uFF0E]/g, '.')
+    .replace(/\u3000/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function normalizeAngleUnit(raw) {
+  const key = String(raw ?? '').replace(/\s+/g, '').toLowerCase();
+  if (!key) return '';
+  if (key === 'deg' || key === 'degree' || key === 'degrees' || key === '°' || key === '度') return 'deg';
+  if (key === 'rad' || key === 'radian' || key === 'radians' || key === '弧度') return 'rad';
+  return '';
+}
+
+function toDegrees(value, unit) {
+  return unit === 'rad' ? (value * 180) / Math.PI : value;
+}
+
+/** 归一化到 (-180, 180] */
+function normalizeAngleDegrees(value) {
+  if (!Number.isFinite(value)) return value;
+  let angle = value % 360;
+  if (angle > 180) angle -= 360;
+  if (angle <= -180) angle += 360;
+  return angle;
+}
+
+const ANGLE_PATTERN = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)([a-zA-Z°度]*)$/;
+const MAGNITUDE_PATTERN = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)([a-zA-ZμµΩ]*)$/;
+
+/**
+ * 角度解析：支持 30、"30"、"30°"、"30deg"、"30 度"、"0.523rad"。
+ * 无法识别时返回 ok:false，由调用方写入 errors，禁止静默按 0° 处理。
+ */
+function parseAngle(raw, unitHint = 'deg') {
+  const hint = normalizeAngleUnit(unitHint) || 'deg';
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return { ok: true, value: 0, unit: hint, raw };
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { ok: true, value: toDegrees(raw, hint), unit: hint, raw };
+  }
+  const text = normalizeNumericText(raw);
+  const match = ANGLE_PATTERN.exec(text);
+  if (!match) {
+    return { ok: false, value: NaN, unit: '', raw, reason: `无法识别的角度「${String(raw)}」` };
+  }
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric)) {
+    return { ok: false, value: NaN, unit: '', raw, reason: `无法识别的角度「${String(raw)}」` };
+  }
+  const suffix = match[2] || '';
+  const suffixUnit = normalizeAngleUnit(suffix);
+  if (suffix && !suffixUnit) {
+    return { ok: false, value: NaN, unit: '', raw, reason: `未知角度单位「${suffix}」` };
+  }
+  const unit = suffixUnit || hint;
+  return { ok: true, value: toDegrees(numeric, unit), unit, raw };
+}
+
+/**
+ * 幅值解析：支持 220、"220"、"220V"、"10A"；负幅值拒绝，0 幅值允许（由调用方标零相量）。
+ */
+function parseMagnitude(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 0) return { ok: false, value: raw, unit: '', raw, reason: '幅值不能为负' };
+    return { ok: true, value: raw, unit: '', raw };
+  }
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return { ok: false, value: NaN, unit: '', raw, reason: '幅值为空' };
+  }
+  const text = normalizeNumericText(raw);
+  const match = MAGNITUDE_PATTERN.exec(text);
+  if (!match) {
+    return { ok: false, value: NaN, unit: '', raw, reason: `无法识别的幅值「${String(raw)}」` };
+  }
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric)) {
+    return { ok: false, value: NaN, unit: '', raw, reason: `无法识别的幅值「${String(raw)}」` };
+  }
+  if (numeric < 0) return { ok: false, value: numeric, unit: match[2] || '', raw, reason: '幅值不能为负' };
+  return { ok: true, value: numeric, unit: match[2] || '', raw };
+}
+
 function normalizeQuantity(raw) {
   const key = String(raw || '').trim().toLowerCase();
   if (key === 'u' || key === '电压' || key === 'voltage') return 'voltage';
@@ -615,14 +705,19 @@ function solvePhasor(ir, options = {}) {
       errors.push(`相量 ${label} 没有标明是电压还是电流`);
       return;
     }
-    const magnitude = toNumber(item?.magnitude);
-    if (!Number.isFinite(magnitude) || magnitude < 0) {
-      errors.push(`相量 ${label} 的幅值无法识别`);
+    const magnitudeParsed = parseMagnitude(item?.magnitude);
+    if (!magnitudeParsed.ok) {
+      errors.push(`相量 ${label} 的幅值无法识别：${magnitudeParsed.reason}`);
       return;
     }
-    const angleUnit = String(item?.angleUnit || 'deg');
-    const angleFactor = ANGLE_UNITS[angleUnit] || 1;
-    const angle = toNumber(item?.angle, 0) * angleFactor;
+    const magnitude = magnitudeParsed.value;
+    const angleParsed = parseAngle(item?.angle ?? item?.angleText, item?.angleUnit || 'deg');
+    if (!angleParsed.ok) {
+      errors.push(`相量 ${label} 的角度无法识别：${angleParsed.reason}`);
+      return;
+    }
+    const angle = normalizeAngleDegrees(angleParsed.value);
+    if (magnitude === 0) warnings.push(`相量 ${label} 的幅值为 0（零相量）`);
     const unit = String(item?.unit || (quantity === 'voltage' ? 'V' : 'A')).slice(0, 12);
     const source = String(item?.source || 'given') === 'computed' ? 'computed' : 'given';
     if (source === 'computed') {
@@ -643,13 +738,19 @@ function solvePhasor(ir, options = {}) {
     });
   });
 
-  if (errors.length) return { ...emptyResult(errors), warnings };
-
   const referenceRaw = ir?.reference && typeof ir.reference === 'object' ? ir.reference : {};
-  const reference = {
-    label: String(referenceRaw.label || '参考相量').slice(0, 40),
-    angle: round(toNumber(referenceRaw.angle, 0) * (ANGLE_UNITS[String(referenceRaw.angleUnit || 'deg')] || 1)),
-  };
+  const referenceParsed = parseAngle(referenceRaw.angle, referenceRaw.angleUnit || 'deg');
+  let reference = null;
+  if (referenceParsed.ok) {
+    reference = {
+      label: String(referenceRaw.label || '参考相量').slice(0, 40),
+      angle: round(normalizeAngleDegrees(referenceParsed.value)),
+    };
+  } else {
+    errors.push(`参考相量的角度无法识别：${referenceParsed.reason}`);
+  }
+
+  if (errors.length) return { ...emptyResult(errors), warnings };
 
   const assumptions = [
     '相量取自题目给定值；本机交流稳态求解尚未接入，图中数值未做验算',
@@ -675,4 +776,10 @@ function solvePhasor(ir, options = {}) {
   };
 }
 
-module.exports = { solvePhasor, formatNumber };
+module.exports = {
+  solvePhasor,
+  formatNumber,
+  parseAngle,
+  parseMagnitude,
+  normalizeAngleDegrees,
+};

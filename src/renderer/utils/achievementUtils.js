@@ -56,6 +56,12 @@ function buildAchievementContext(data = {}) {
     reviewCount: toNumber(achievementMetrics.reviewCount),
     categoryCoverage: toNumber(achievementMetrics.categoryCoverage),
     savedAIPapers: toNumber(achievementMetrics.savedAIPapers),
+    englishTotalCards: toNumber(achievementMetrics.englishTotalCards),
+    englishLearned: toNumber(achievementMetrics.englishLearned),
+    englishDeckCount: toNumber(achievementMetrics.englishDeckCount),
+    englishWrong: toNumber(achievementMetrics.englishWrong),
+    englishStarred: toNumber(achievementMetrics.englishStarred),
+    englishAccuracy: toNumber(achievementMetrics.englishAccuracy),
     totalQuestions,
     mastery,
   };

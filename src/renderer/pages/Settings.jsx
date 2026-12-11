@@ -3,6 +3,8 @@ import { DEFAULT_AI_SETTINGS, normalizeAISettings } from '../store/aiSettings.js
 import AIConfigPanel from '../components/AIConfigPanel.jsx';
 import RuntimeEnvPanel from '../components/RuntimeEnvPanel.jsx';
 import PluginManager from '../components/PluginManager.jsx';
+import StorageSettings from '../components/StorageSettings.jsx';
+import InteropPanel from '../components/InteropPanel.jsx';
 import appLogo from '../assets/openexam-app-icon.png';
 import { useDialog } from '../components/DialogProvider.jsx';
 import {
@@ -112,6 +114,15 @@ const NavIcon = ({ type }) => {
       </svg>
     );
   }
+  if (type === 'storage') {
+    return (
+      <svg {...common}>
+        <path d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z" />
+        <path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6" />
+        <path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" />
+      </svg>
+    );
+  }
   return (
     <svg {...common}>
       <circle cx="12" cy="12" r="9" />
@@ -121,7 +132,7 @@ const NavIcon = ({ type }) => {
   );
 };
 
-export default function Settings({ onBack, profile, initialSection = 'ai', onProfileSaved, onOpenAnalysis }) {
+export default function Settings({ onBack, profile, initialSection = 'ai', onProfileSaved, onOpenAnalysis, onOpenPractice }) {
   const [settings, setSettings] = useState(DEFAULT_AI_SETTINGS);
   const [showKey, setShowKey] = useState(false);
   const [testStatus, setTestStatus] = useState(null);
@@ -133,6 +144,9 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
   const [updateState, setUpdateState] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [backupBusy, setBackupBusy] = useState('');
+  const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [resetScope, setResetScope] = useState({ notes: false, studyPlan: false, subjects: false });
+  const [backupStats, setBackupStats] = useState(null);
   const [localBackups, setLocalBackups] = useState(null);
   const [fontScale, setFontScaleState] = useState(() => getFontScale());
   const [nameValue, setNameValue] = useState(String(profile?.name || '考生用户'));
@@ -541,12 +555,31 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
   const handleExportAllData = async () => {
     if (backupBusy) return;
 
+    if (includeSecrets) {
+      const confirmed = await showConfirm({
+        title: '包含 API Key 导出',
+        message: '导出的文件将包含完整 AI API Key，请仅保存在可信位置，不要上传到网盘或发给他人。确认继续？',
+        confirmText: '确认导出',
+        cancelText: '取消',
+        tone: 'warning',
+      });
+      if (!confirmed) return;
+    }
+
     try {
       setBackupBusy('export');
       if (window.openexam?.db?.exportBackupFile) {
-        const result = await window.openexam.db.exportBackupFile(collectBackupClientState());
+        const result = await window.openexam.db.exportBackupFile(collectBackupClientState(), { includeSecrets });
         if (result?.canceled) return;
-        await showAlert({ title: '导出成功', message: result?.filePath || '备份文件已保存', tone: 'success' });
+        if (result?.stats) setBackupStats(result.stats);
+        const summary = result?.stats
+          ? `课件 ${result.stats.papers || 0} 套、题目 ${result.stats.questions || 0} 道、错题 ${result.stats.wrong_questions || 0} 条、练习 ${result.stats.practice_records || 0} 次、笔记 ${result.stats.notes || 0} 篇`
+          : '';
+        await showAlert({
+          title: '导出成功',
+          message: `${result?.filePath || '备份文件已保存'}${summary ? `\n${summary}` : ''}${result?.containsSecrets ? '\n注意：文件包含完整 API Key，请妥善保管。' : ''}`,
+          tone: 'success',
+        });
         return;
       }
 
@@ -555,13 +588,14 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
         return;
       }
 
-      const payload = await window.openexam.db.exportAllData();
+      const payload = await window.openexam.db.exportAllData({ includeSecrets });
       const backup = {
         ...payload,
         kind: 'openexam-backup',
-        version: 2,
+        version: payload?.version || 3,
         client_state: collectBackupClientState(),
       };
+      if (payload?.stats) setBackupStats(payload.stats);
       const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
       const filename = `openexam-backup-${stamp}.json`;
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8' });
@@ -600,10 +634,22 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
       const result = await window.openexam.db.importBackupFile();
       if (result?.canceled) return;
       restoreBackupClientState(result?.clientState || {});
+      if (result?.stats) setBackupStats(result.stats);
+      const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+      const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
+      const skippedDetail = skipped.slice(0, 5)
+        .map((item) => `· ${item.table} / ${item.recordId || '未知'}：${item.reason}`)
+        .join('\n');
       await showAlert({
-        title: '导入成功',
-        message: `已恢复 ${result?.stats?.papers || 0} 套试卷、${result?.stats?.questions || 0} 道题，应用将立即刷新。`,
-        tone: 'success',
+        title: skipped.length || warnings.length ? '导入完成（有提示）' : '导入成功',
+        message: [
+          `已恢复 ${result?.stats?.papers || 0} 套试卷、${result?.stats?.questions || 0} 道题、` +
+          `${result?.stats?.notes || 0} 篇笔记、${result?.stats?.wrong_questions || 0} 条错题。`,
+          skipped.length ? `有 ${skipped.length} 条记录无法恢复：\n${skippedDetail}${skipped.length > 5 ? '\n…' : ''}` : '',
+          warnings.length ? `提示：${warnings.slice(0, 3).join('；')}` : '',
+          '应用将立即刷新。',
+        ].filter(Boolean).join('\n'),
+        tone: skipped.length || warnings.length ? 'warning' : 'success',
       });
       window.location.reload();
     } catch (error) {
@@ -619,9 +665,18 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
       return;
     }
 
+    const resetOptions = { clearNotes: resetScope.notes, clearStudyPlan: resetScope.studyPlan, clearSubjects: resetScope.subjects };
+    const extra = [
+      resetOptions.clearNotes ? '清空全部笔记' : '',
+      resetOptions.clearStudyPlan ? '清空备考待办' : '',
+      resetOptions.clearSubjects ? '清空科目体系' : '',
+    ].filter(Boolean);
+
     const confirmed = await showConfirm({
       title: '重置用户数据',
-      message: '该操作会保留题库，但会清空练习进度、错题、本地 AI 会话、设置和自定义内容，恢复到首次打开状态。是否继续？',
+      message: '该操作会保留题库，但会清空练习进度、错题、本地 AI 会话、设置和自定义内容，恢复到首次打开状态。'
+        + (extra.length ? `\n另外还将${extra.join('、')}。` : '\n笔记、备考待办与科目体系会保留。')
+        + '\n是否继续？',
       confirmText: '确认重置',
       cancelText: '取消',
       tone: 'danger',
@@ -629,11 +684,12 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
     if (!confirmed) return;
 
     try {
-      const result = await window.openexam.db.resetUserData();
+      const result = await window.openexam.db.resetUserData(resetOptions);
       RESETTABLE_LOCAL_KEYS.forEach((key) => localStorage.removeItem(key));
       await showAlert({
         title: '已重置成功',
-        message: `已重置为新用户状态，题库保留 ${result?.preserved?.papers || 0} 套 / ${result?.preserved?.questions || 0} 题`,
+        message: `已重置为新用户状态，题库保留 ${result?.preserved?.papers || 0} 套 / ${result?.preserved?.questions || 0} 题`
+          + `；笔记保留 ${result?.preserved?.notes || 0} 篇，备考待办保留 ${result?.preserved?.studyPlan || 0} 条，科目保留 ${result?.preserved?.subjects || 0} 个。`,
         tone: 'success',
       });
       window.location.reload();
@@ -702,6 +758,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
     { id: 'profile', label: '个人资料', icon: <NavIcon type="user" /> },
     { id: 'ai', label: 'AI 模型', icon: <NavIcon type="ai" /> },
     { id: 'plugins', label: '学科插件', icon: <NavIcon type="plugins" /> },
+    { id: 'storage', label: '存储与同步', icon: <NavIcon type="storage" /> },
     { id: 'runtime', label: '运行环境', icon: <NavIcon type="runtime" /> },
     { id: 'import', label: '导入设置', icon: <NavIcon type="import" /> },
     { id: 'display', label: '显示设置', icon: <NavIcon type="display" /> },
@@ -750,7 +807,14 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
         {/* Content Area */}
         <div style={{ display: "flex", flexDirection: "column", gap: 24, overflow: "auto", paddingRight: 8 }}>
           {activeSection === 'plugins' && (
-            <PluginManager onOpenAnalysis={onOpenAnalysis} />
+            <PluginManager onOpenAnalysis={onOpenAnalysis} onOpenPractice={onOpenPractice} />
+          )}
+
+          {activeSection === 'storage' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <StorageSettings />
+              <InteropPanel />
+            </div>
           )}
 
           {activeSection === 'profile' && (
@@ -1070,8 +1134,15 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                   </div>
                   <div>
                     <h4 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px 0", color: "var(--text)" }}>导出完整备份</h4>
-                    <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>保存当前账号的题库、自定义试卷、做题历史、错题、设置与 AI 会话</p>
+                    <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>保存题库、自定义试卷、练习历史、错题、笔记、备考待办、科目与 AI 会话</p>
                   </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--muted)", cursor: "pointer" }}>
+                    <input type="checkbox" checked={includeSecrets} onChange={(e) => setIncludeSecrets(e.target.checked)} />
+                    包含 API Key（默认脱敏）
+                  </label>
+                  {backupStats && (
+                    <span style={{ fontSize: 10, color: "var(--muted)" }}>上次备份：{backupStats.papers || 0} 卷 / {backupStats.questions || 0} 题 / {backupStats.notes || 0} 篇笔记</span>
+                  )}
                   <button onClick={handleExportAllData} disabled={backupBusy === 'export'} style={{ marginTop: "auto", padding: "8px 0", borderRadius: 6, border: "1px solid var(--accent)", background: "transparent", color: "var(--accent)", fontSize: 12, fontWeight: 600, cursor: backupBusy === 'export' ? 'wait' : 'pointer', opacity: backupBusy === 'export' ? 0.7 : 1 }}>{backupBusy === 'export' ? '正在导出…' : '导出备份文件'}</button>
                 </div>
 
@@ -1081,7 +1152,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                   </div>
                   <div>
                     <h4 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px 0", color: "var(--text)" }}>导入恢复</h4>
-                    <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>从备份文件恢复同一套体验，包含个人历史、错题、设置、聊天记录与自定义内容</p>
+                    <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>从备份文件恢复同一套体验，包含练习历史、错题、笔记、备考待办、科目、设置与聊天记录</p>
                   </div>
                   <button onClick={handleImportBackupData} disabled={backupBusy === 'import'} style={{ marginTop: "auto", padding: "8px 0", borderRadius: 6, border: "1px solid #566eff", background: "transparent", color: "#566eff", fontSize: 12, fontWeight: 600, cursor: backupBusy === 'import' ? 'wait' : 'pointer', opacity: backupBusy === 'import' ? 0.7 : 1 }}>{backupBusy === 'import' ? '正在导入…' : '选择备份文件'}</button>
                 </div>
@@ -1093,6 +1164,20 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                   <div>
                     <h4 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px 0", color: "var(--danger)" }}>重置用户数据</h4>
                     <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>保留内置题库，清空练习进度、错题、AI 会话、设置与自定义内容</p>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11, color: "var(--muted)" }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input type="checkbox" checked={resetScope.notes} onChange={(e) => setResetScope((prev) => ({ ...prev, notes: e.target.checked }))} />
+                      同时清空全部笔记
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input type="checkbox" checked={resetScope.studyPlan} onChange={(e) => setResetScope((prev) => ({ ...prev, studyPlan: e.target.checked }))} />
+                      同时清空备考待办
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input type="checkbox" checked={resetScope.subjects} onChange={(e) => setResetScope((prev) => ({ ...prev, subjects: e.target.checked }))} />
+                      同时清空科目体系
+                    </label>
                   </div>
                   <button onClick={handleResetUserData} disabled={!!backupBusy} style={{ marginTop: "auto", padding: "8px 0", borderRadius: 6, border: "none", background: "var(--danger)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: backupBusy ? 'not-allowed' : 'pointer', opacity: backupBusy ? 0.7 : 1 }}>恢复新用户状态</button>
                 </div>

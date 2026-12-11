@@ -17,6 +17,7 @@ const GROUP_ICONS = {
   accuracy: ICONS.target,
   mastery: ICONS.crown,
   explore: ICONS.ai,
+  english: ICONS.book,
 };
 
 export default function AchievementCenter({ onBack }) {

@@ -49,3 +49,21 @@ data/original/image_loop.json
 __pycache__/
 scripts/obsidian_vault_cleanup_plan.json
 scripts/textbook-pagemap.json
+
+# 本地构建与工作产物（不入仓库）
+release-*/
+dist-mobile/
+android/
+preview/
+reports/
+.screenshots/
+.arts/
+.audit/
+.security/
+.trae/
+.trae-html-share-packages/
+.workbuddy-ai/
+tmp-*.js
+tmp-*.json
+mobile-redesign.html
+tablet-redesign.html

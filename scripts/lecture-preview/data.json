@@ -1,0 +1,356 @@
+{
+  "ir": {
+    "kind": "circuit",
+    "title": "求端口 a-b 的戴维南等效电路",
+    "nodes": [
+      {
+        "id": "np",
+        "label": "源端"
+      },
+      {
+        "id": "nA",
+        "label": "a"
+      },
+      {
+        "id": "nC",
+        "label": "C"
+      },
+      {
+        "id": "nG",
+        "label": "b（参考地）"
+      }
+    ],
+    "elements": [
+      {
+        "id": "Us",
+        "label": "U_S",
+        "type": "voltage_source",
+        "value": 24,
+        "unit": "V",
+        "from": "np",
+        "to": "nG"
+      },
+      {
+        "id": "R1",
+        "label": "R₁",
+        "type": "resistor",
+        "value": 4,
+        "unit": "Ω",
+        "from": "np",
+        "to": "nA"
+      },
+      {
+        "id": "Ra",
+        "label": "R_a",
+        "type": "resistor",
+        "value": 10,
+        "unit": "Ω",
+        "from": "nA",
+        "to": "nC"
+      },
+      {
+        "id": "Rb",
+        "label": "R_b",
+        "type": "resistor",
+        "value": 15,
+        "unit": "Ω",
+        "from": "nA",
+        "to": "nC"
+      },
+      {
+        "id": "R2",
+        "label": "R₂",
+        "type": "resistor",
+        "value": 6,
+        "unit": "Ω",
+        "from": "nC",
+        "to": "nG"
+      }
+    ],
+    "port": {
+      "plus": "nA",
+      "minus": "nG"
+    }
+  },
+  "result": {
+    "ok": true,
+    "errors": [],
+    "warnings": [],
+    "assumptions": [],
+    "steps": [
+      {
+        "stepKind": "parallel",
+        "title": "并联：R_a ∥ R_b",
+        "detail": "R_a=10 Ω 与 R_b=15 Ω 接在同一对节点 nA–nC 之间",
+        "formula": "R = R₁R₂ / (R₁ + R₂) = 10×15 / (10+15)",
+        "value": "6 Ω",
+        "diagram": {
+          "kind": "circuit",
+          "nodes": [
+            {
+              "id": "np",
+              "label": "源端"
+            },
+            {
+              "id": "nA",
+              "label": "a"
+            },
+            {
+              "id": "nC",
+              "label": "C"
+            },
+            {
+              "id": "nG",
+              "label": "b（参考地）"
+            }
+          ],
+          "elements": [
+            {
+              "id": "Us",
+              "label": "U_S",
+              "type": "voltage_source",
+              "from": "np",
+              "to": "nG",
+              "state": "closed",
+              "direction": "from",
+              "value": 24,
+              "unit": "V"
+            },
+            {
+              "id": "R1",
+              "label": "R₁",
+              "type": "resistor",
+              "from": "np",
+              "to": "nA",
+              "state": "closed",
+              "direction": "from",
+              "value": 4,
+              "unit": "Ω"
+            },
+            {
+              "id": "R2",
+              "label": "R₂",
+              "type": "resistor",
+              "from": "nC",
+              "to": "nG",
+              "state": "closed",
+              "direction": "from",
+              "value": 6,
+              "unit": "Ω"
+            },
+            {
+              "id": "Ra//Rb",
+              "label": "R_a//R_b",
+              "type": "resistor",
+              "value": 6,
+              "unit": "Ω",
+              "from": "nA",
+              "to": "nC",
+              "mergedIds": [
+                "Ra",
+                "Rb"
+              ]
+            }
+          ],
+          "highlight": [
+            "Ra//Rb"
+          ],
+          "syntheticNodes": [],
+          "port": null
+        }
+      },
+      {
+        "stepKind": "series",
+        "title": "串联：R₂ + R_a//R_b",
+        "detail": "R₂=6 Ω 与 R_a//R_b=6 Ω 在节点 nC 处串联",
+        "formula": "R = R₁ + R₂ = 6 + 6",
+        "value": "12 Ω",
+        "diagram": {
+          "kind": "circuit",
+          "nodes": [
+            {
+              "id": "np",
+              "label": "源端"
+            },
+            {
+              "id": "nA",
+              "label": "a"
+            },
+            {
+              "id": "nC",
+              "label": "C"
+            },
+            {
+              "id": "nG",
+              "label": "b（参考地）"
+            }
+          ],
+          "elements": [
+            {
+              "id": "Us",
+              "label": "U_S",
+              "type": "voltage_source",
+              "from": "np",
+              "to": "nG",
+              "state": "closed",
+              "direction": "from",
+              "value": 24,
+              "unit": "V"
+            },
+            {
+              "id": "R1",
+              "label": "R₁",
+              "type": "resistor",
+              "from": "np",
+              "to": "nA",
+              "state": "closed",
+              "direction": "from",
+              "value": 4,
+              "unit": "Ω"
+            },
+            {
+              "id": "R2+Ra//Rb",
+              "label": "R₂与R_a//R_b",
+              "type": "resistor",
+              "value": 12,
+              "unit": "Ω",
+              "from": "nG",
+              "to": "nA",
+              "mergedIds": [
+                "R2",
+                "Ra",
+                "Rb"
+              ]
+            }
+          ],
+          "highlight": [
+            "R2+Ra//Rb"
+          ],
+          "syntheticNodes": [],
+          "port": null
+        }
+      },
+      {
+        "title": "等效电源（戴维南 / 诺顿）",
+        "detail": "以端口 nA–nG 为输出端，先求开路电压，再用短路电流求内阻",
+        "formula": "U_oc = 开路电压；I_sc = 短路电流；R_eq = U_oc / I_sc",
+        "value": "U_oc=18 V，I_sc=6 A，R_eq=3 Ω"
+      },
+      {
+        "title": "等效电阻校核（1A 注入法）",
+        "detail": "把独立源置零后，在端口注入 1A 测试电流，端口电压在数值上等于等效电阻",
+        "formula": "R_eq = U_port / 1A",
+        "value": "3 Ω"
+      }
+    ],
+    "nodeVoltages": [
+      {
+        "node": "np",
+        "label": "源端",
+        "voltage": 24
+      },
+      {
+        "node": "nA",
+        "label": "a",
+        "voltage": 18
+      },
+      {
+        "node": "nG",
+        "label": "b（参考地）",
+        "voltage": 0
+      },
+      {
+        "node": "nC",
+        "label": "C",
+        "voltage": 9
+      }
+    ],
+    "elements": [
+      {
+        "id": "Us",
+        "label": "U_S",
+        "type": "voltage_source",
+        "value": 24,
+        "unit": "V",
+        "from": "np",
+        "to": "nG",
+        "voltage": 24,
+        "current": -1.5,
+        "power": 36
+      },
+      {
+        "id": "R1",
+        "label": "R₁",
+        "type": "resistor",
+        "value": 4,
+        "unit": "Ω",
+        "from": "np",
+        "to": "nA",
+        "voltage": 6,
+        "current": 1.5,
+        "power": 9
+      },
+      {
+        "id": "Ra",
+        "label": "R_a",
+        "type": "resistor",
+        "value": 10,
+        "unit": "Ω",
+        "from": "nA",
+        "to": "nC",
+        "voltage": 9,
+        "current": 0.9,
+        "power": 8.1
+      },
+      {
+        "id": "Rb",
+        "label": "R_b",
+        "type": "resistor",
+        "value": 15,
+        "unit": "Ω",
+        "from": "nA",
+        "to": "nC",
+        "voltage": 9,
+        "current": 0.6,
+        "power": 5.4
+      },
+      {
+        "id": "R2",
+        "label": "R₂",
+        "type": "resistor",
+        "value": 6,
+        "unit": "Ω",
+        "from": "nC",
+        "to": "nG",
+        "voltage": 9,
+        "current": 1.5,
+        "power": 13.5
+      }
+    ],
+    "port": {
+      "plus": "nA",
+      "minus": "nG",
+      "uoc": 18,
+      "isc": 6,
+      "req": 3,
+      "reqByInjection": 3,
+      "conflicts": [],
+      "note": ""
+    },
+    "verification": {
+      "kclResidual": 1.11e-15,
+      "kvlResidual": 0,
+      "ok": true
+    },
+    "summary": [
+      "端口 nA–nG：U_oc=18 V，R_eq=3 Ω"
+    ],
+    "needsClarification": false,
+    "ambiguities": [],
+    "topology": {
+      "nodes": 4,
+      "elements": 5,
+      "ground": "nG"
+    }
+  }
+}

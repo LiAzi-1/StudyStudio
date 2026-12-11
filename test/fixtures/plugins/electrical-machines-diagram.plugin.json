@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 2,
+  "kind": "analysis",
+  "id": "electrical-machines-diagram",
+  "name": "电机学图示",
+  "version": "1.0.0",
+  "description": "电机学图示：绘制给定数值的电压/电流相量图，并输出隐极同步发电机调有功/无功/励磁/功角的定性相量轨迹与分步图。",
+  "author": "LiAzi-1",
+  "disciplines": ["电气工程", "自动化"],
+  "match": {
+    "categoryKeys": ["major"],
+    "keywords": [
+      "电机", "电机学", "相量", "相量图", "同步发电机", "异步电机",
+      "励磁", "功角", "功率因数", "有功", "无功", "电动势", "电枢",
+      "E0", "轨迹", "定性分析"
+    ],
+    "priority": 10
+  },
+  "inputs": ["questionText", "questionImage", "handwritingPhoto"],
+  "outputs": ["diagram", "ir", "steps", "result", "assumptions", "ambiguities", "explanation"],
+  "engines": ["phasor"],
+  "capabilities": ["input:read", "ai:extract", "compute:local", "diagram:render", "ai:solve", "ai:explain"],
+  "prompts": {
+    "extract": "你是电机学图示类的读题器：只输出 phasor 的 given 或 qualitative 结构；给定数值题只转写题目给出的幅值与相位，定性题按 machine/change/hold/direction 输出，不编造数值；不计算、不给结论。",
+    "explain": "你是电机学图示类的讲解老师：给定数值题只引用本地相量校验结果；定性题按分步轨迹顺序讲解，结论只引用结果中的变化表，不得自行补充轨迹形状或数值。"
+  },
+  "dataSchemaVersion": 1,
+  "repository": "https://github.com/LiAzi-1/studystudio-plugin-electrical-machines-diagram",
+  "updateSource": {
+    "provider": "github",
+    "channel": "release",
+    "tagPrefix": "v",
+    "assetName": "plugin.zip",
+    "manifestAssetName": "plugin.json",
+    "publisher": "LiAzi-1"
+  },
+  "checksum": {
+    "algorithm": "sha256",
+    "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "target": "plugin.zip"
+  },
+  "minAppVersion": "0.7.6",
+  "releaseChannel": "stable",
+  "publishedAt": "2026-11-25T00:00:00.000Z",
+  "signature": ""
+}

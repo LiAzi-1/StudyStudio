@@ -16,7 +16,32 @@ const crypto = require('crypto');
 
 const fm = require('./frontmatter');
 const V = require('./vault');
+const noteMedia = require('./noteMedia');
 const { normalizeMath } = require('../../shared/mathStyle.js');
+
+/** 把 openexam-asset:// 链接解析成真实文件路径（笔记图 / 教材图），供导出到 vault 附件。 */
+function resolveOpenexamAsset(url) {
+  const match = /^openexam-asset:\/\/([^/]+)\/(.+)$/.exec(String(url || ''));
+  if (!match) return null;
+  const host = match[1];
+  let rel = match[2];
+  try { rel = decodeURIComponent(rel); } catch { /* 保留原样 */ }
+  try {
+    if (host === 'note-assets') {
+      const noteAssets = require('../noteAssets.js');
+      const abs = noteAssets.resolveNoteAssetPath(rel);
+      return abs ? { abs, ext: path.extname(abs).slice(1) } : null;
+    }
+    if (host === 'question-assets') {
+      const questionAssets = require('../questionAssets.js');
+      const abs = questionAssets.resolveAssetPath(rel);
+      return abs ? { abs, ext: path.extname(abs).slice(1) } : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 /** 这些属性由同步器自己维护，每次推送都重算，不从旧文件继承 */
 const OWNED_KEYS = new Set([
@@ -332,7 +357,10 @@ function pushNotes({ vaultDir, notes, subjects }) {
     // 应用自己生成的笔记（教材知识清单等）分类由应用说了算，
     // 不要把 vault 里上一轮 AI 整理留下的旧考点名一起搬回来
     const appOwnsNote = Boolean(note.meta && typeof note.meta === 'object' && note.meta.kind);
-    const synced = Boolean(record && record.hash === digest && fileExists);
+    const hasAssetLinks = /openexam-asset:\/\//.test(String(note.content || ''));
+    // 老版本同步记录没有 assets 字段：有图但没导过附件的笔记，强制重写一次把图带进 vault
+    const missingAssets = hasAssetLinks && !(record && Array.isArray(record.assets));
+    const synced = Boolean(record && record.hash === digest && fileExists && !missingAssets);
 
     // 内容没变、又是用户手写笔记 → 不必把镜像文件整个读一遍再解析 frontmatter
     if (synced && !appOwnsNote) {
@@ -377,7 +405,18 @@ function pushNotes({ vaultDir, notes, subjects }) {
     }
 
     // 镜像进 Obsidian 前统一公式写法：存量笔记没重新保存过也能在 vault 里正确渲染
-    const body = `${normalizeMath(String(note.content || '').trim()).text.trim()}\n`;
+    const normalized = `${normalizeMath(String(note.content || '').trim()).text.trim()}\n`;
+    // 把正文里的应用内图片复制进 vault「99-附件」并改写为 Obsidian 嵌入语法
+    const media = noteMedia.exportNoteMedia({
+      body: normalized,
+      vaultDir,
+      noteId: id,
+      resolveSource: resolveOpenexamAsset,
+    });
+    if (media.warnings.length) {
+      console.warn('[Obsidian] 笔记图片导出提醒：', ...media.warnings.slice(0, 3));
+    }
+    const body = `${String(media.body).trim()}\n`;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     V.writeFileAtomic(target, fm.dump(meta) + body);
 
@@ -388,7 +427,14 @@ function pushNotes({ vaultDir, notes, subjects }) {
       pushedAt: Date.now(),
       fileMtimeMs: fileStamp(target),
       title: meta.title,
+      assets: media.assets,
     };
+    // 笔记改动后旧图可能已被移除，清掉本笔记不再引用的附件
+    noteMedia.pruneNoteMedia({
+      vaultDir,
+      noteId: id,
+      keepFileNames: new Set(media.assets.map((item) => item.fileName)),
+    });
     written += 1;
   }
 
@@ -409,6 +455,7 @@ function pushNotes({ vaultDir, notes, subjects }) {
     } catch {
       continue;
     }
+    noteMedia.pruneNoteMedia({ vaultDir, noteId: id, keepFileNames: [] });
     delete state.notes[id];
   }
 
@@ -428,7 +475,10 @@ function pushNotes({ vaultDir, notes, subjects }) {
     } catch {
       // 文件被 Obsidian 占用等，留到下一轮再试，不阻断本次同步
     }
-    if (!liveIds.has(entry.noteId)) delete state.notes[entry.noteId];
+    if (!liveIds.has(entry.noteId)) {
+      noteMedia.pruneNoteMedia({ vaultDir, noteId: entry.noteId, keepFileNames: [] });
+      delete state.notes[entry.noteId];
+    }
   }
 
   state.lastRun = new Date().toISOString();
@@ -578,6 +628,8 @@ function pullNotes({ vaultDir, notes, saveNote }) {
 
     const meta = entry.parsed.meta || {};
     let body = stripInjected(entry.parsed.body);
+    // vault 里的图片是 Obsidian 嵌入语法；回流前按同步记录还原成应用内 openexam-asset 链接
+    body = noteMedia.restoreNoteMedia({ body, assets: state.notes[noteId] && state.notes[noteId].assets });
     // AI 助教整理过的笔记会带一个与标题重复的一级标题，回流时去掉
     const heading = String(meta.title || note.title || '').trim();
     if (heading) {
