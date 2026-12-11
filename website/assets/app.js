@@ -6,27 +6,19 @@ const DATA = {
   releases: [
     {
       version: "0.7.8",
-      date: "2026-12-04",
-      size: 155274515,
+      date: "2026-12-11",
+      size: 156324823,
       file: "StudyStudio-0.7.8-win-x64.exe",
       latest: true,
       notes: "英语插件联网释义、浮窗协同与小测提示体验。",
     },
     {
-      version: "0.7.7",
-      date: "2026-11-27",
+      version: "0.7.1",
+      date: "2026-11-19",
       size: null,
-      file: "StudyStudio-0.7.7-win-x64.exe",
+      file: "StudyStudio-0.7.1-win-x64.exe",
       latest: false,
-      notes: "学习数据与插件存储分离，插件独立数据目录与双端同步。",
-    },
-    {
-      version: "0.7.6",
-      date: "",
-      size: null,
-      file: "StudyStudio-0.7.6-win-x64.exe",
-      latest: false,
-      notes: "历史版本。",
+      notes: "相量图新增定性分析模板与分步作图，完善 AI 助教会话、分析缓存与题目参考答案。",
     },
   ],
   plugins: [
@@ -74,7 +66,7 @@ const DATA = {
   changelog: [
     {
       version: "0.7.8",
-      date: "2026-12-04",
+      date: "2026-12-11",
       summary: "补齐英语学习插件的联网释义、浮窗协同与小测提示体验。",
       items: [
         "单词浮窗新增联网释义，并与词典浮窗协同",
