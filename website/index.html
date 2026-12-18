@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>StudyStudio · 本地优先的考研学习工作台</title>
-  <meta name="description" content="StudyStudio 是一款本地优先的考研学习工作台：管理科目、题库、错题、笔记与复习，配合学科分析插件做确定性解题。Windows 桌面版免费下载，GPL-3.0 开源。" />
+  <title>StudyStudio · 本地优先的应试学习工作台</title>
+  <meta name="description" content="StudyStudio 是一款本地优先的应试学习工作台：管理科目、题库、错题、笔记与复习，学科分析插件按科目扩展确定性解题能力，覆盖电路、电机、自动控制与高等数学。Windows 桌面版免费下载，GPL-3.0 开源。" />
   <meta name="theme-color" content="#14261f" />
   <meta property="og:title" content="StudyStudio" />
-  <meta property="og:description" content="本地优先的考研学习工作台，配合学科分析插件做确定性解题。" />
+  <meta property="og:description" content="本地优先的应试学习工作台，学科分析插件按科目扩展确定性解题能力。" />
   <meta property="og:type" content="website" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f9d68'/%3E%3Cpath d='M9 11h14M9 16h10M9 21h7' stroke='%23fbfaf6' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./assets/styles.css" />
@@ -24,8 +24,8 @@
         <span class="brand-name">StudyStudio</span>
       </a>
       <nav class="nav" aria-label="主导航">
+        <a href="#plugins">学科插件</a>
         <a href="#download">下载</a>
-        <a href="#plugins">插件</a>
         <a href="#changelog">更新日志</a>
         <a href="https://github.com/LiAzi-1/StudyStudio" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -37,14 +37,14 @@
       <div class="wrap hero-inner">
         <div class="hero-copy">
           <p class="eyebrow"><span class="dot"></span>本地优先 · GPL-3.0 开源</p>
-          <h1>把考研学习收进<br class="only-wide" />一张安静的工作台</h1>
-          <p class="lede">科目、题库、错题、笔记、复习与 AI 助教集中在一处。学科分析插件把题目转成结构化中间结果，由本地代码做确定性计算，模型只负责讲解——数值可信、过程可核对。</p>
+          <h1>把应试复习收进<br class="only-wide" />一张安静的工作台</h1>
+          <p class="lede">科目、题库、错题、笔记、复习与 AI 助教集中在一处，按应试节奏组织日常备考。学科插件按科目扩展解题能力：把题目转成结构化中间结果，由本地代码做确定性计算，模型只负责讲解——数值可信、过程可核对。</p>
           <div class="hero-actions">
             <a class="btn btn-primary" id="primary-download" href="#" download>
               <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
               下载 Windows 版
             </a>
-            <a class="btn btn-ghost" href="https://github.com/LiAzi-1/StudyStudio" target="_blank" rel="noopener">查看源码</a>
+            <a class="btn btn-ghost" href="#plugins">学科插件 →</a>
           </div>
           <p class="hero-meta" id="primary-meta">Windows 10 / 11 · x64 · 安装包托管在 GitHub Releases</p>
         </div>
@@ -79,23 +79,37 @@
       </div>
     </section>
 
-    <section class="section" id="download">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>下载</h2>
-          <p class="section-note">直接下载安装包。若按钮 404，说明该版本尚未上传到 Releases，请前往 <a href="https://github.com/LiAzi-1/StudyStudio/releases" target="_blank" rel="noopener">Releases 页面</a>。</p>
-        </div>
-        <div id="app-downloads" class="download-list"><!-- 由 app.js 渲染 --></div>
-      </div>
-    </section>
-
     <section class="section section-alt" id="plugins">
       <div class="wrap">
         <div class="section-head">
           <h2>学科插件</h2>
-          <p class="section-note">插件按科目安装，数据独立存放，可单独启停。解题过程只做结构化识别与本地计算，不替你猜答案。</p>
+          <p class="section-note">每个插件对应一门课程，在应用内「设置 → 学科插件」选择 GitHub 仓库即可一键安装、在线检查更新。插件数据独立存放、可单独启停；解题只做结构化识别与本地计算，不替你猜答案。</p>
         </div>
         <div id="plugin-grid" class="plugin-grid"><!-- 由 app.js 渲染 --></div>
+        <div class="plugin-points">
+          <div class="point-card">
+            <h3>一键安装与更新</h3>
+            <p>应用内选择插件仓库即可安装，支持在线检查更新与版本管理。</p>
+          </div>
+          <div class="point-card">
+            <h3>数据独立存放</h3>
+            <p>插件数据与学习数据分离，插件根目录可重新指定，并支持双端同步。</p>
+          </div>
+          <div class="point-card">
+            <h3>确定性解题</h3>
+            <p>插件只做结构化识别与本地计算，讲解交给模型，数值可核对、过程可复现。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>下载</h2>
+          <p class="section-note">安装包与自动更新均托管在 GitHub Releases；历史版本与全部资产见 <a href="https://github.com/LiAzi-1/StudyStudio/releases" target="_blank" rel="noopener">Releases 页面</a>。</p>
+        </div>
+        <div id="app-downloads" class="download-list"><!-- 由 app.js 渲染 --></div>
       </div>
     </section>
 
@@ -114,7 +128,7 @@
     <div class="wrap footer-inner">
       <div class="footer-brand">
         <span class="brand-name">StudyStudio</span>
-        <p>本地优先的考研学习工作台。</p>
+        <p>本地优先的应试学习工作台。</p>
       </div>
       <div class="footer-links">
         <a href="https://github.com/LiAzi-1/StudyStudio" target="_blank" rel="noopener">主应用仓库</a>

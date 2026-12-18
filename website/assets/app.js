@@ -29,7 +29,7 @@ const DATA = {
       version: "1.0.0",
       minAppVersion: "0.7.6",
       repo: "https://github.com/LiAzi-1/studystudio-plugin-circuit-diagram",
-      desc: "把题干或图片转成元件连接、母线支路或电力系统接线图，完成串并联、星三角、戴维南 / 诺顿、节点电压、线路压降与稳态求解。",
+      desc: "把题干或图片转成元件连接、母线支路或电力系统接线图，覆盖期末常考的串并联、星三角、戴维南 / 诺顿、节点电压、线路压降与稳态求解。",
       tags: ["电路", "电力系统", "潮流"],
     },
     {
@@ -39,7 +39,7 @@ const DATA = {
       version: "1.0.0",
       minAppVersion: "0.7.6",
       repo: "https://github.com/LiAzi-1/studystudio-plugin-electrical-machines-diagram",
-      desc: "绘制电压 / 电流相量图，输出隐极同步发电机调有功、无功、励磁与功角的定性相量轨迹与分步图。",
+      desc: "绘制电压 / 电流相量图，输出隐极同步发电机调有功、无功、励磁与功角的定性相量轨迹与分步图，适合考前梳理定性结论。",
       tags: ["电机学", "相量图", "定性分析"],
     },
     {
@@ -54,13 +54,13 @@ const DATA = {
     },
     {
       id: "math-diagram",
-      name: "考研数学图示",
+      name: "高等数学图示",
       short: "数",
       version: "1.0.0",
       minAppVersion: "0.7.8",
       repo: "https://github.com/LiAzi-1/studystudio-plugin-math-diagram",
-      desc: "把函数、极限、导数、积分、级数与微分方程题转成结构化 2D 图示，支持函数性质、切线 / 法线、积分面积、部分和与方向场。",
-      tags: ["考研数学", "函数图像", "积分"],
+      desc: "把函数、极限、导数、积分、级数与微分方程题转成结构化 2D 图示，覆盖期末与考试常见的函数性质、切线 / 法线、积分面积、部分和与方向场题型。",
+      tags: ["高等数学", "函数图像", "积分"],
     },
   ],
   changelog: [

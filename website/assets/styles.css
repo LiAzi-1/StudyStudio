@@ -226,6 +226,26 @@ a:hover { text-decoration: underline; }
 .tag { font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: var(--radius-pill); padding: 2px 9px; }
 .plugin-link { font-size: 13.5px; font-weight: 600; }
 
+/* 插件机制要点 */
+.plugin-points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 26px; }
+.point-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+}
+.point-card h3 { margin: 0 0 6px; font-size: 15px; letter-spacing: -0.01em; }
+.point-card h3::before {
+  content: "";
+  display: inline-block;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 8px;
+  vertical-align: 2px;
+}
+.point-card p { margin: 0; font-size: 13.5px; color: var(--ink-soft); }
+
 /* 更新日志 */
 .changelog { display: flex; flex-direction: column; gap: 0; border-left: 2px solid var(--line); margin-left: 6px; }
 .log-item { position: relative; padding: 0 0 30px 26px; }
@@ -262,6 +282,7 @@ a:hover { text-decoration: underline; }
   .hero-visual { max-width: 460px; }
   .download-list { grid-template-columns: 1fr 1fr; }
   .plugin-grid { grid-template-columns: 1fr; }
+  .plugin-points { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 640px) {
@@ -269,7 +290,7 @@ a:hover { text-decoration: underline; }
   .topbar-inner { height: 56px; }
   .nav { gap: 2px; }
   .nav a { padding: 6px 9px; font-size: 13px; }
-  .nav a:first-child { display: none; }
+  .nav a:nth-child(3) { display: none; }
   .hero h1 { font-size: 30px; }
   .lede { font-size: 15.5px; }
   .download-list { grid-template-columns: 1fr; }
