@@ -1050,30 +1050,40 @@ function createHandlers({
     count: 10,
     customPrompt: '',
   };
-  const AI_CATEGORY_KEYS = ['math', 'english', 'politics', 'major'];
+  // 允许任意 category（旧四科 math/english/politics/major，或自建科目 id / categoryKey），
+  // 仅在未提供时回落到温和默认，不再把合法自定义值强制改成 'math'。
 
   async function aiGenerate(body = {}) {
     if (typeof aiGeneratePaper !== 'function' || typeof getAISettings !== 'function') {
-      throw createError('E_AI_NOT_CONFIGURED', '当前环境未配置 AI 出卷');
+      throw createError('E_AI_NOT_CONFIGURED', '当前环境未配置 AI 出题');
     }
     const settings = getAISettings();
     if (!settings) throw createError('E_AI_NOT_CONFIGURED', '尚未配置 AI，请先在电脑端设置里填写模型与密钥');
     const source = body.config && typeof body.config === 'object' ? body.config : {};
-    const category = AI_CATEGORY_KEYS.includes(String(source.category || '')) ? String(source.category) : 'math';
+    // 仅在未提供 category 时回落默认；显式传入的自定义值原样保留。
+    const rawCategory = (source.category === undefined || source.category === null)
+      ? ''
+      : String(source.category).trim();
+    const category = rawCategory || AI_GENERATE_DEFAULTS.category;
     const config = {
       ...AI_GENERATE_DEFAULTS,
       ...source,
       mode: 'single',
       category,
-      mixedCategories: AI_GENERATE_DEFAULTS.mixedCategories,
+      mixedCategories: (Array.isArray(source.mixedCategories) && source.mixedCategories.length)
+        ? source.mixedCategories
+        : AI_GENERATE_DEFAULTS.mixedCategories,
       count: Math.min(Math.max(Number(source.count) || 5, 1), 20),
       difficulty: Math.min(Math.max(Number(source.difficulty) || 3, 1), 5),
       customPrompt: String(source.customPrompt || '').slice(0, 2000),
       customFocusName: String(source.customFocusName || '').slice(0, 40),
     };
+    // 自建科目：调用方传了 subjectName / subjectId 时透传进生成配置
+    if (source.subjectName !== undefined) config.subjectName = source.subjectName;
+    if (source.subjectId !== undefined) config.subjectId = source.subjectId;
     const result = await aiGeneratePaper(settings, config);
     if (!result || result.success === false) {
-      throw createError('E_AI_GENERATE_FAILED', result?.error || 'AI 出卷失败');
+      throw createError('E_AI_GENERATE_FAILED', result?.error || 'AI 出题失败');
     }
     const questions = Array.isArray(result.questions) ? result.questions.slice(0, 30) : [];
     if (!questions.length) throw createError('E_AI_GENERATE_EMPTY', 'AI 没有返回有效题目');
@@ -1098,6 +1108,7 @@ function createHandlers({
       title,
       year: Number(paper.year) || new Date().getFullYear(),
       subject: paper.subject || paper.category || 'math',
+      subjectId: paper.subjectId || paper.subject_id || '',
       category: paper.category || 'math',
       subCategory: paper.subCategory || 'standard',
       difficulty: Number(paper.difficulty) || 3,
@@ -1495,14 +1506,21 @@ function createHandlers({
   function updateNote(body = {}) {
     const id = String(body.id || '');
     if (!id) throw createError('E_BAD_REQUEST', '缺少笔记 id');
-    const content = String(body.content ?? '');
-    if (content.length > 200000) throw createError('E_BAD_REQUEST', '笔记内容过长');
     const db = requireDb();
-    try {
-      db.updateNoteContent(id, content);
-    } catch (error) {
-      // 内容未变化时 updateNoteContent 会抛「没有变化」，对调用方视为保存成功
-      if (!/没有变化/.test(String(error?.message || ''))) throw error;
+    // 字段存在性协议：仅在传入 content 时才改正文，避免「只切置顶」时把正文清空
+    if (body.content !== undefined) {
+      const content = String(body.content ?? '');
+      if (content.length > 200000) throw createError('E_BAD_REQUEST', '笔记内容过长');
+      try {
+        db.updateNoteContent(id, content);
+      } catch (error) {
+        // 内容未变化时 updateNoteContent 会抛「没有变化」，对调用方视为保存成功
+        if (!/没有变化/.test(String(error?.message || ''))) throw error;
+      }
+    }
+    // 平板端置顶开关：pinned 显式传入时才更新，未传则保持原值（字段存在性协议）
+    if (body.pinned !== undefined) {
+      db.saveNote({ id, pinned: Boolean(body.pinned) });
     }
     return getNote(id);
   }

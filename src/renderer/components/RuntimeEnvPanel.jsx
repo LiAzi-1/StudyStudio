@@ -125,7 +125,7 @@ export default function RuntimeEnvPanel() {
     }
   };
 
-  const useLegacy = async (legacy) => {
+  const applyLegacy = async (legacy) => {
     const result = await window.openexam?.runtimeEnv?.useLegacy?.({ python: legacy.python });
     if (result?.success) {
       setNotice('已切换为复用旧环境，无需重复下载模型。');
@@ -322,7 +322,7 @@ export default function RuntimeEnvPanel() {
                 {legacy.writable === false ? <StatusPill tone="warning">目录不可写</StatusPill> : null}
                 <button
                   type="button"
-                  onClick={() => useLegacy(legacy)}
+                  onClick={() => applyLegacy(legacy)}
                   disabled={legacy.writable === false || !legacy.python}
                   title={legacy.writable === false ? '这套旧环境的目录当前不可写，复用后会解析失败' : ''}
                   style={{ ...btn(false), opacity: legacy.writable === false || !legacy.python ? 0.5 : 1 }}

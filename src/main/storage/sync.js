@@ -458,6 +458,101 @@ function createSyncService({ database, storage } = {}) {
     return { success: true, exported, imported, plugins, status: status() };
   }
 
+  // 冲突目录（不含 plugins 子树，插件冲突仍走文件级目录浏览）
+  function conflictsRoot(root) {
+    return path.join(root, 'conflicts');
+  }
+
+  // 列出可合并的行级冲突（devices 快照导入时写入的 conflicts/<table>/<pk>.<device>.<ts>.json）
+  function listConflicts({ root = syncRoot() } = {}) {
+    if (!root) return { success: false, error: '尚未配置同步目录', items: [] };
+    const base = conflictsRoot(root);
+    const items = [];
+    const walk = (dir, rel = '') => {
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        const nextRel = rel ? path.join(rel, entry.name) : entry.name;
+        if (entry.isDirectory()) {
+          if (entry.name === 'plugins') continue;
+          walk(full, nextRel);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        try {
+          const data = JSON.parse(fs.readFileSync(full, 'utf8'));
+          if (!data || !data.table) continue;
+          let at = '';
+          try { at = fs.statSync(full).mtime.toISOString(); } catch { at = ''; }
+          items.push({
+            file: nextRel.replace(/\\/g, '/'),
+            table: data.table,
+            pk: String(data.pk ?? ''),
+            deviceId: data.deviceId || '',
+            local: data.local || null,
+            remote: data.row || null,
+            at,
+          });
+        } catch { /* 跳过损坏的冲突文件 */ }
+      }
+    };
+    walk(base);
+    items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return { success: true, count: items.length, items };
+  }
+
+  // 解决单个冲突：local=保留本地（删掉冲突副本）；remote=用对端行覆盖本地并删副本
+  function resolveConflict({ file, action } = {}) {
+    const root = syncRoot();
+    if (!root) return { success: false, error: '尚未配置同步目录' };
+    if (!file) return { success: false, error: '缺少冲突文件名' };
+    if (action !== 'local' && action !== 'remote') return { success: false, error: '未知处理方式' };
+    const base = conflictsRoot(root);
+    const full = path.resolve(base, file);
+    if (!full.startsWith(path.resolve(base) + path.sep)) {
+      return { success: false, error: '非法的冲突文件路径' };
+    }
+    let data;
+    try {
+      data = JSON.parse(fs.readFileSync(full, 'utf8'));
+    } catch (error) {
+      return { success: false, error: `读取冲突文件失败：${error.message}` };
+    }
+    if (action === 'remote') {
+      const def = SYNC_TABLES.find((item) => item.table === data.table);
+      if (!def) return { success: false, error: `未知数据表：${data.table}` };
+      const targetDb = dbFor(def, database?.getDatabase?.(), resolvePluginDb());
+      if (!targetDb) return { success: false, error: '目标数据库不可用' };
+      if (!tableExists(targetDb, def.table)) return { success: false, error: `表不存在：${def.table}` };
+      const columns = columnsOf(targetDb, def.table);
+      const row = data.row || {};
+      const usable = columns.filter((column) => Object.prototype.hasOwnProperty.call(row, column));
+      if (!usable.includes(def.pk)) {
+        return { success: false, error: '对端数据缺少主键，无法覆盖' };
+      }
+      const setColumns = usable.filter((column) => column !== def.pk);
+      try {
+        if (setColumns.length) {
+          const sql = `INSERT INTO ${def.table} (${usable.join(', ')}) VALUES (${usable.map(() => '?').join(', ')}) `
+            + `ON CONFLICT(${def.pk}) DO UPDATE SET ${setColumns.map((c) => `${c} = excluded.${c}`).join(', ')}`;
+          targetDb.prepare(sql).run(...usable.map((column) => row[column] ?? null));
+        } else {
+          targetDb.prepare(`INSERT OR IGNORE INTO ${def.table} (${usable.join(', ')}) VALUES (${usable.map(() => '?').join(', ')})`)
+            .run(...usable.map((column) => row[column] ?? null));
+        }
+      } catch (error) {
+        return { success: false, error: `写回对端数据失败：${error.message}` };
+      }
+    }
+    try {
+      fs.unlinkSync(full);
+    } catch (error) {
+      return { success: false, error: `删除冲突副本失败：${error.message}` };
+    }
+    return { success: true, action, table: data.table, pk: String(data.pk ?? '') };
+  }
+
   return {
     SYNC_TABLES,
     HARD_EXCLUDED,
@@ -466,6 +561,8 @@ function createSyncService({ database, storage } = {}) {
     exportSnapshot,
     importSnapshots,
     syncPlugins,
+    listConflicts,
+    resolveConflict,
     run,
   };
 }

@@ -21,11 +21,13 @@ test('关系树：同根 / 可替换 / 短语 / 易混四分支', () => {
   });
   assert.equal(tree.ok, true);
   assert.deepEqual(tree.branches.map((branch) => branch.type), ['kin', 'variant', 'phrase', 'confusable']);
-  assert.deepEqual(textsOf(tree, 'kin'), ['sustainable', 'sustained']);
+  // 规则词形变化（sustained = 过去式/过去分词）不再算同根词，移到 inflections 在单词栏展示
+  assert.deepEqual(textsOf(tree, 'kin'), ['sustainable']);
+  assert.deepEqual((tree.inflections || []).map((item) => item.text), ['sustained']);
   assert.deepEqual(textsOf(tree, 'phrase'), ['sustained growth']);
   // adopt 与 sustain 拼写不相近，不能因为同一标签就算易混
   assert.deepEqual(textsOf(tree, 'confusable'), []);
-  assert.equal(tree.counts.kin, 2);
+  assert.equal(tree.counts.kin, 1);
 });
 
 test('关系树：无可用卡片时四枝都提示空', () => {
@@ -72,7 +74,9 @@ test('关系树：推荐表达与可替换表达重复时只留一条', () => {
     },
     cards: [],
   });
-  assert.equal(branchOf(tree, 'variant').items.length, 1);
+  // 多词表达按 0.7.9 口径一律归「短语搭配」，重复写法只保留一条
+  assert.equal(branchOf(tree, 'phrase').items.length, 1);
+  assert.equal(branchOf(tree, 'variant').items.length, 0);
 });
 
 test('关系树：易混只收形近不同族，同族词不再算易混', () => {
@@ -89,21 +93,38 @@ test('关系树：易混只收形近不同族，同族词不再算易混', () =>
 
 test('关系树：AI 拓展词按声明类型归位（语义易混不必拼写相近）', () => {
   const tree = buildRelations({
-    root: { cardId: 'root', focusEn: 'economic growth', tag: '经济', hintZh: '经济增长' },
+    root: { cardId: 'root', focusEn: 'sustain', tag: '环保', hintZh: '维持' },
     cards: [
       {
-        cardId: 'ext1', focusEn: 'prosperity', tag: '经济', hintZh: '繁荣',
-        isExtension: 1, extKind: 'confusable', extParentKey: 'economic growth',
+        cardId: 'ext1', focusEn: 'adopt', tag: '环保', hintZh: '采纳',
+        isExtension: 1, extKind: 'confusable', extParentKey: 'sustain',
       },
       {
-        cardId: 'ext2', focusEn: 'economy', tag: '经济', hintZh: '经济',
-        isExtension: 1, extKind: 'kin', extParentKey: 'economic growth',
+        cardId: 'ext2', focusEn: 'sustainable', tag: '环保', hintZh: '可持续的',
+        isExtension: 1, extKind: 'kin', extParentKey: 'sustain',
       },
     ],
   });
-  assert.deepEqual(textsOf(tree, 'confusable'), ['prosperity']);
-  assert.deepEqual(textsOf(tree, 'kin'), ['economy']);
+  assert.deepEqual(textsOf(tree, 'confusable'), ['adopt']);
+  assert.deepEqual(textsOf(tree, 'kin'), ['sustainable']);
   assert.equal(branchOf(tree, 'confusable').items[0].isExtension, true);
+});
+
+test('关系树：词组为中心只连同义词 / 词组，不出同根词 / 易混', () => {
+  const tree = buildRelations({
+    root: {
+      cardId: 'p', focusEn: 'take effect', tag: '结果', hintZh: '见效',
+      recommendations: [{ en: 'take action', zh: '采取行动' }],
+    },
+    cards: [
+      { cardId: 'c1', focusEn: 'come into effect', tag: '结果', hintZh: '生效' },
+      { cardId: 'c2', focusEn: 'effectiveness', tag: '结果', hintZh: '有效性' },
+    ],
+  });
+  // 同根词 / 易混 一律为空，只剩同义词(可替换表达)与词组(短语搭配)
+  assert.deepEqual(textsOf(tree, 'kin'), []);
+  assert.deepEqual(textsOf(tree, 'confusable'), []);
+  assert.ok(textsOf(tree, 'phrase').includes('come into effect'));
 });
 
 test('关系树：多词根卡片的短语搭配按中心词归并', () => {
@@ -116,9 +137,11 @@ test('关系树：多词根卡片的短语搭配按中心词归并', () => {
     ],
   });
   assert.ok(textsOf(tree, 'phrase').includes('the number of teachers'));
-  assert.deepEqual(textsOf(tree, 'variant'), ['a growing number of']);
-  assert.ok(textsOf(tree, 'confusable').includes('the amount of + 名词'));
-  assert.ok(!textsOf(tree, 'confusable').includes('at the mercy of + 名词'), '仅同标签、字面不相似不应算易混');
+  // 多词表达（a growing number of）同样归「短语搭配」，不再冒充可替换表达
+  assert.ok(textsOf(tree, 'phrase').includes('a growing number of'));
+  assert.deepEqual(textsOf(tree, 'variant'), []);
+  // 词组为中心只连同义词 / 词组，不再自动连「易混」
+  assert.deepEqual(textsOf(tree, 'confusable'), []);
 });
 
 test('词根拆分：词根不在词干首尾且占比小就不算（dopamine ≠ min）', () => {
@@ -127,6 +150,33 @@ test('词根拆分：词根不在词干首尾且占比小就不算（dopamine �
   const inducing = analyzeWord('inducing');
   assert.equal(inducing.root.text, 'duc');
   assert.equal(inducing.prefix.text, 'in');
+});
+
+test('词根：按词典标准取词根，虚词/查不到不出，且不随同根词变化', () => {
+  // for / the 这类没有词根的虚词，不能把自己当成词根
+  const fn = buildRelations({ root: { cardId: 'r-for', focusEn: 'for', hintZh: '' }, cards: [] });
+  assert.equal(fn.rootWord, null);
+  // 有标准词根的词直接给出词典词根（sustain → tain，contain → tain）
+  const sustain = buildRelations({ root: { cardId: 'r-sus', focusEn: 'sustain', hintZh: '', acceptedAnswers: ['sustainable'] }, cards: [] });
+  assert.equal(sustain.rootWord?.text, 'tain');
+  // 词根只由「这个词本身」决定：换中心词（sustainable）仍是同一个词根 tain，不会变
+  const derived = buildRelations({ root: { cardId: 'r-sus2', focusEn: 'sustainable', hintZh: '', acceptedAnswers: ['sustain'] }, cards: [] });
+  assert.equal(derived.rootWord?.text, 'tain');
+  // 词典里查不到可信词根的短词（act）不硬凑
+  const act = buildRelations({ root: { cardId: 'r-act', focusEn: 'act', hintZh: '', acceptedAnswers: ['active', 'action'] }, cards: [] });
+  assert.equal(act.rootWord, null);
+});
+
+test('词根词缀：同化前缀 ac- 能识别（accord = ac 向 + cord 心）', () => {
+  const { analyzeWord, analyzePhrase } = require('../src/main/english/practice/morphemes.js');
+  const accord = analyzeWord('accord');
+  assert.equal(accord.prefix.text, 'ac');
+  assert.equal(accord.prefix.meaning, '向');
+  assert.equal(accord.root.text, 'cord');
+  assert.equal(accord.root.meaning, '心');
+  // 词组层面也走同一条链（记忆树「词根词缀」用的就是 analyzePhrase）
+  const phrase = analyzePhrase('accord');
+  assert.equal(phrase.root.text, 'cord');
 });
 
 test('规则拆解：从句与修饰可分出', () => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { playKey, playError, playLevelUp, primeAudio } from "../../lib/typingFx.js";
 import { speakText } from "../../lib/speech.js";
+import { findNeedleRanges, renderRanges } from "../../lib/rangeHighlight.js";
 import { fillSlots } from "./writingContent.js";
 import { slotStyle } from "./writingSlots.js";
 import Icon from "../../components/ui/Icon.jsx";
@@ -33,55 +34,28 @@ export const MARK_CATEGORY_META = {
   writing: { label: "写作词汇", hint: "可以迁移到作文的表达" },
 };
 
-function escapeReg(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function markRanges(text, marks) {
-  const source = String(text || "");
+function highlightText(text, marks, activeMarkId, onMarkClick) {
   const list = [...(marks || [])]
     .filter((item) => item && String(item.focusEn || "").trim())
     .sort((a, b) => String(b.focusEn).length - String(a.focusEn).length);
   const ranges = [];
   for (const mark of list) {
-    const word = String(mark.focusEn).trim();
-    const head = /^[A-Za-z]/.test(word) ? "(?<![A-Za-z])" : "";
-    const tail = /[A-Za-z]$/.test(word) ? "(?![A-Za-z])" : "";
-    const re = new RegExp(`${head}${escapeReg(word)}${tail}`, "gi");
-    let match = re.exec(source);
-    while (match) {
-      const start = match.index;
-      const end = start + match[0].length;
-      if (!ranges.some((item) => start < item.end && end > item.start)) ranges.push({ start, end, mark });
-      if (match[0].length === 0) re.lastIndex += 1;
-      match = re.exec(source);
+    for (const range of findNeedleRanges(text, mark.focusEn, { wordBoundary: true })) {
+      if (!ranges.some((item) => range.start < item.end && range.end > item.start)) ranges.push({ ...range, mark });
     }
   }
-  return ranges.sort((a, b) => a.start - b.start);
-}
-
-function highlightText(text, marks, activeMarkId, onMarkClick) {
-  const ranges = markRanges(text, marks);
+  ranges.sort((a, b) => a.start - b.start);
   if (!ranges.length) return text;
-  const nodes = [];
-  let cursor = 0;
-  ranges.forEach((range, index) => {
-    if (range.start > cursor) nodes.push(text.slice(cursor, range.start));
-    const { mark } = range;
-    nodes.push(
-      <mark
-        key={`hl_${index}_${range.start}`}
-        className={`wp-mark is-${mark.category || "writing"} ${mark.cardId ? "is-linked" : ""} ${activeMarkId === mark.id ? "is-active" : ""}`}
-        title={`${MARK_CATEGORY_META[mark.category]?.label || "写作词汇"}${mark.hintZh ? ` · ${mark.hintZh}` : ""}`}
-        onClick={(event) => { event.stopPropagation(); onMarkClick?.(mark); }}
-      >
-        {text.slice(range.start, range.end)}
-      </mark>,
-    );
-    cursor = range.end;
-  });
-  if (cursor < text.length) nodes.push(text.slice(cursor));
-  return nodes;
+  return renderRanges(text, ranges, (chunk, range, index) => (
+    <mark
+      key={`hl_${index}_${range.start}`}
+      className={`wp-mark is-${range.mark.category || "writing"} ${range.mark.cardId ? "is-linked" : ""} ${activeMarkId === range.mark.id ? "is-active" : ""}`}
+      title={`${MARK_CATEGORY_META[range.mark.category]?.label || "写作词汇"}${range.mark.hintZh ? ` · ${range.mark.hintZh}` : ""}`}
+      onClick={(event) => { event.stopPropagation(); onMarkClick?.(range.mark, event); }}
+    >
+      {chunk}
+    </mark>
+  ));
 }
 
 function segClass(block) {
@@ -185,7 +159,7 @@ function ReadingLine({ sentence, level, marks, activeMarkId, onMarkClick, openSl
         title={`【${key}】点击在右侧查看 / 编辑本主题词`}
         onClick={() => onToggleSlot(sentence, key)}
       >
-        {value}
+        {picked ? highlightText(value, marks, activeMarkId, onMarkClick) : value}
       </button>
     );
   };
@@ -506,6 +480,7 @@ function PracticeLine({ sentence, level, active, done, round, onComplete, onBack
 export default function WritingEssay({
   template, level, setLevel, marks, onRequestMark, onOpenMark, activeMarkId,
   readMode, setReadMode, openSlots, onToggleSlot, mapping, pickedKeys, slotColors = {},
+  showReciteMarks = false, onToggleRecite = null,
 }) {
   const [doneCount, setDoneCount] = useState(0);
   const [round, setRound] = useState(0);
@@ -522,6 +497,26 @@ export default function WritingEssay({
     () => (marks || []).filter((item) => !item.essayRef || item.essayRef === template.title),
     [marks, template.title],
   );
+
+  // 句子按段落分组 + 练习索引：避免渲染时反复 filter / findIndex 造成 O(n²)
+  const sentenceByBlock = useMemo(() => {
+    const map = new Map();
+    for (const sentence of template.sentences) {
+      const arr = map.get(sentence.block);
+      if (arr) arr.push(sentence); else map.set(sentence.block, [sentence]);
+    }
+    return map;
+  }, [template.sentences]);
+  // 资料页：只有「有背诵价值」的句子进入练习（右键取消圆点的句子不参与）
+  const practiceList = useMemo(
+    () => (showReciteMarks ? template.sentences.filter((item) => item.recitable !== false) : template.sentences),
+    [showReciteMarks, template.sentences],
+  );
+  const practiceIndexById = useMemo(() => {
+    const map = new Map();
+    practiceList.forEach((item, index) => map.set(item.id, index));
+    return map;
+  }, [practiceList]);
   const themeColor = template.themeColor || THEME_COLORS[template.id] || "#5b8cff";
 
   useEffect(() => {
@@ -570,12 +565,12 @@ export default function WritingEssay({
     });
   };
 
-  const total = template.sentences.length;
+  const total = practiceList.length;
   const practiceActive = readMode === "practice" || follow;
 
   useEffect(() => {
     if (!practiceActive) return undefined;
-    const sentence = template.sentences[Math.min(doneCount, Math.max(0, total - 1))];
+    const sentence = practiceList[Math.min(doneCount, Math.max(0, total - 1))];
     const frame = window.requestAnimationFrame(() => {
       const target = doneCount >= total
         ? completionRef.current
@@ -585,7 +580,7 @@ export default function WritingEssay({
       target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [doneCount, practiceActive, template.id, template.sentences, total, round]);
+  }, [doneCount, practiceActive, template.id, practiceList, total, round]);
 
   return (
     <div className="wp-essay-wrap" style={{ "--wp-theme": themeColor }}>
@@ -724,9 +719,22 @@ export default function WritingEssay({
       <div className="wp-essay-main">
         <div className={`wp-essay ${readMode === "practice" ? "wp-practice" : ""}`}>
           {template.blocks.map((block) => {
-            const sentences = template.sentences.filter((sentence) => sentence.block === block.seg);
+            if (block.kind === "prose") {
+              return (
+                <section key={block.seg} id={`wp-block-${template.id}-${block.seg}`} className="wp-para wp-prose-block">
+                  {block.intent ? <div className="wp-prose-head">{block.intent}</div> : null}
+                  <p className="wp-prose">{block.text}</p>
+                </section>
+              );
+            }
+            const blockAll = sentenceByBlock.get(block.seg) || [];
+            // 练习视图：只保留参与练习（有背诵价值）的句子；全被剔除的段落不渲染
+            const sentences = practiceActive
+              ? blockAll.filter((sentence) => practiceIndexById.has(sentence.id))
+              : blockAll;
+            if (practiceActive && !sentences.length) return null;
             return (
-              <section id={`wp-block-${template.id}-${block.seg}`} key={block.seg} className={`wp-para ${segClass(block.seg)}`}>
+              <section id={`wp-block-${template.id}-${block.seg}`} key={block.seg} className={`wp-para ${segClass(block.seg)}${block.quality === "low" ? " is-low-quality" : block.quality === "high" ? " is-high-quality" : ""}`}>
                 <div className="wp-para-head">
                   <span className="wp-para-role">{block.role}</span>
                   <span className="wp-para-intent">{block.intent}</span>
@@ -734,19 +742,19 @@ export default function WritingEssay({
                 </div>
                 <div className="wp-para-sents">
                   {sentences.map((sentence) => {
-                    const index = template.sentences.findIndex((item) => item.id === sentence.id);
-                    const practiceView = readMode === "practice" || (readMode === "read" && follow);
-                    return practiceView ? (
+                    const pIdx = practiceIndexById.get(sentence.id) ?? 0;
+                    // 性能：练习态只为「当前句附近」挂重交互的 PracticeLine，其余按静态阅读渲染，长资料切模式不再卡
+                    const practiceLive = practiceActive && pIdx >= doneCount - 1 && pIdx <= doneCount + 1;
+                    let inner = practiceLive ? (
                       <PracticeLine
-                        key={sentence.id}
                         sentence={sentence}
                         level={level}
                         round={round}
-                        active={index === doneCount}
-                        done={index < doneCount}
+                        active={pIdx === doneCount}
+                        done={pIdx < doneCount}
                         reveal={readMode === "read"}
                         onToggleSlot={onToggleSlot}
-                        onComplete={() => setDoneCount((value) => Math.max(value, index + 1))}
+                        onComplete={() => setDoneCount((value) => Math.max(value, pIdx + 1))}
                         onBack={() => setDoneCount((value) => Math.max(0, value - 1))}
                         showZh={showZh}
                         showTips={showTips}
@@ -759,7 +767,6 @@ export default function WritingEssay({
                       />
                     ) : (
                       <ReadingLine
-                        key={sentence.id}
                         sentence={sentence}
                         level={level}
                         marks={essayMarks}
@@ -774,6 +781,28 @@ export default function WritingEssay({
                         pickedKeys={pickedKeys}
                         slotColors={slotColors}
                       />
+                    );
+                    if (sentence.quality) {
+                      inner = (
+                        <div className={`wp-quality is-${sentence.quality}`}>
+                          <span className="wp-quality-badge">{sentence.quality === "low" ? "⚠ 低端写法 · 不背" : "★ 高级示范"}</span>
+                          {inner}
+                        </div>
+                      );
+                    }
+                    if (!showReciteMarks) {
+                      return <React.Fragment key={sentence.id}>{inner}</React.Fragment>;
+                    }
+                    return (
+                      <div
+                        key={sentence.id}
+                        className="wp-recite-cell"
+                        title="右键切换该句是否参与背诵 / 练习"
+                        onContextMenu={(event) => { event.preventDefault(); onToggleRecite?.(sentence.id); }}
+                      >
+                        {inner}
+                        {sentence.recitable !== false ? <span className="wp-recite-dot" aria-hidden="true" /> : null}
+                      </div>
                     );
                   })}
                 </div>

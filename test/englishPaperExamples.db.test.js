@@ -164,7 +164,7 @@ test('第 21 条例句入库成功，list 返回 truncated', () => {
   assert.equal(listed.truncated, true);
 });
 
-test('删卷：段落/勾画/句子为 0，卡片保留，出处变 paper_deleted 不可跳', () => {
+test('删卷：软删进回收站可恢复，卡片保留，出处变 paper_deleted 不可跳', () => {
   const cardBefore = db.prepare('SELECT COUNT(*) AS n FROM translation_cards').get().n;
   const title = db.prepare('SELECT title FROM paper_documents WHERE id = ?').get('e1').title;
   assert.ok(title);
@@ -181,12 +181,21 @@ test('删卷：段落/勾画/句子为 0，卡片保留，出处变 paper_delete
   });
   assert.equal(fresh.ok, true, JSON.stringify(fresh));
 
+  const paragraphsBefore = db.prepare("SELECT COUNT(*) AS n FROM paper_paragraphs WHERE paper_id = 'e1'").get().n;
+  const marksBefore = db.prepare("SELECT COUNT(*) AS n FROM paper_marks WHERE paper_id = 'e1'").get().n;
+  const sentencesBefore = db.prepare("SELECT COUNT(*) AS n FROM paper_sentences WHERE paper_id = 'e1'").get().n;
+
   papers.deletePaper({ paperId: 'e1' });
 
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM paper_paragraphs WHERE paper_id = 'e1'").get().n, 0);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM paper_marks WHERE paper_id = 'e1'").get().n, 0);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM paper_sentences WHERE paper_id = 'e1'").get().n, 0);
+  // 软删：试卷标记为已删除，段落/勾画/句子保留（可从回收站恢复），卡片不删
+  assert.equal(db.prepare("SELECT is_deleted FROM paper_documents WHERE id = 'e1'").get().is_deleted, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM paper_paragraphs WHERE paper_id = 'e1'").get().n, paragraphsBefore);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM paper_marks WHERE paper_id = 'e1'").get().n, marksBefore);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM paper_sentences WHERE paper_id = 'e1'").get().n, sentencesBefore);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM translation_cards').get().n, cardBefore);
+  // 已删试卷不再出现在列表、也读不出来
+  assert.equal(papers.listPapers().some((row) => row.id === 'e1'), false);
+  assert.equal(papers.getPaper({ paperId: 'e1' }).ok, false);
 
   const key = focusKey('witness');
   const listed = examples.list({ focusKey: key, limit: 50 });

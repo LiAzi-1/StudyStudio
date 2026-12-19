@@ -3,6 +3,9 @@ import RichQuestionContent, { mathToPlainText } from "../components/RichQuestion
 import WrongQuestionEditor from "../components/WrongQuestionEditor.jsx";
 import QuestionAnswerPanel from "../components/QuestionAnswerPanel.jsx";
 import { useDialog } from "../components/DialogProvider.jsx";
+import Empty from "../components/ui/Empty.jsx";
+import Button from "../components/ui/Button.jsx";
+import Sticker from "../components/Sticker.jsx";
 import {
   categoryOfSubjectKey,
   moduleLabelOf,
@@ -302,8 +305,34 @@ export default function WrongBook({ onRedo, onAskAI, onOpenEnglishWrong }) {
 
   const activeModule = moduleGroups.find((group) => group.key === activeModuleKey) || moduleGroups[0] || null;
   const currentQuestions = activeModule?.items || [];
-  const selectedItem = currentQuestions.find((item) => item.id === selectedId) || currentQuestions[0] || null;
-  const selectedIndex = selectedItem ? currentQuestions.findIndex((item) => item.id === selectedItem.id) : -1;
+
+  // 预计算每条错题的标题预览/索引/对象，避免每个卡片重复计算或在渲染中反复 find
+  const previewsById = useMemo(() => {
+    const map = new Map();
+    for (const item of currentQuestions) map.set(item.id, questionPreview(item));
+    return map;
+  }, [currentQuestions]);
+
+  const itemById = useMemo(() => {
+    const map = new Map();
+    for (const item of currentQuestions) map.set(item.id, item);
+    return map;
+  }, [currentQuestions]);
+
+  const indexById = useMemo(() => {
+    const map = new Map();
+    currentQuestions.forEach((item, index) => map.set(item.id, index));
+    return map;
+  }, [currentQuestions]);
+
+  const selectedItem = useMemo(
+    () => (selectedId ? itemById.get(selectedId) : null) || currentQuestions[0] || null,
+    [selectedId, itemById, currentQuestions],
+  );
+  const selectedIndex = useMemo(
+    () => (selectedItem ? (indexById.get(selectedItem.id) ?? -1) : -1),
+    [selectedItem, indexById],
+  );
 
   useEffect(() => {
     setSelectedId("");
@@ -448,44 +477,33 @@ export default function WrongBook({ onRedo, onAskAI, onOpenEnglishWrong }) {
 
   return (
     <section className="main-panel wrong-book-panel">
-      <header style={{ padding: "16px 0 0", display: "flex", flexDirection: "column", gap: 14 }}>
+      <header className="wb-head">
         <div className="breadcrumb" style={{ margin: 0 }}>我的 &gt; 错题本</div>
-        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 16, flexWrap: "wrap", paddingBottom: 14, borderBottom: "1px solid var(--line)" }}>
-          <div>
-            <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>今日复习台</div>
-            <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.6px", lineHeight: 1 }}>
-              {stats.due}
-              <span style={{ fontSize: 14, fontWeight: 500, marginLeft: 8, color: "var(--muted)" }}>道待复习</span>
-            </div>
-            <div style={{ marginTop: 8, fontSize: 13, lineHeight: 1.6, color: "var(--muted)", maxWidth: 420 }}>
-              平台上做错的题会自动收进来，也支持手动录入或上传自己整理的错题。
-            </div>
+        <div className="wb-head-main">
+          <div className="wb-head-left">
+            <span className="wb-eyebrow">Today · 今日复习台</span>
+            <h1 className="wb-title">
+              <b>{stats.due}</b> 道待复习
+              <Sticker variant="point" size={80} rotate={6} />
+            </h1>
+            <p className="wb-sub">平台上做错的题会自动收进来，也支持手动录入或上传自己整理的错题。</p>
           </div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <button type="button" onClick={openCreate} className="primary-btn" style={{ padding: "8px 14px", borderRadius: 8 }}>＋ 录入错题</button>
-            <button type="button" onClick={focusDue} style={{ padding: "8px 14px", borderRadius: 8, border: "1px solid var(--line)", background: "transparent", color: "var(--text)", fontWeight: 600, cursor: "pointer" }}>开始今日复习</button>
-            <button type="button" onClick={loadList} style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: "transparent", color: "var(--muted)", fontWeight: 600, cursor: "pointer" }}>刷新</button>
+          <div className="wb-head-actions">
+            <Button variant="primary" size="md" onClick={openCreate}>＋ 录入错题</Button>
+            <Button variant="secondary" size="md" onClick={focusDue}>开始今日复习</Button>
+            <Button variant="ghost" size="md" onClick={loadList}>刷新</Button>
           </div>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 0 }}>
+        <div className="wb-stats">
           {[
             { label: "今日新增", value: `+${stats.today}`, tone: "var(--danger)" },
             { label: "已掌握", value: stats.mastered, tone: "var(--success)" },
             { label: "累计错题", value: list.length, tone: "var(--accent)" },
             { label: "薄弱板块", value: stats.weakest, tone: "var(--warning)" },
-          ].map((card, index, arr) => (
-            <div
-              key={card.label}
-              style={{
-                padding: "4px 16px 4px 0",
-                borderRight: index < arr.length - 1 ? "1px solid var(--line)" : "none",
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-              }}
-            >
-              <span style={{ fontSize: 11, color: "var(--muted)" }}>{card.label}</span>
-              <span style={{ fontSize: typeof card.value === "number" ? 22 : 15, fontWeight: 700, color: card.tone, letterSpacing: "-0.3px" }}>{card.value}</span>
+          ].map((card) => (
+            <div key={card.label} className="wb-stat" style={{ "--tone": card.tone }}>
+              <span>{card.label}</span>
+              <b title={String(card.value)}>{card.value}</b>
             </div>
           ))}
         </div>
@@ -601,11 +619,14 @@ export default function WrongBook({ onRedo, onAskAI, onOpenEnglishWrong }) {
       {loading ? (
         <div style={{ padding: "80px 0", textAlign: "center", color: "var(--muted)" }}>错题加载中…</div>
       ) : filtered.length === 0 ? (
-        <div style={{ padding: "72px 0", textAlign: "center", color: "var(--muted)", borderTop: "1px dashed var(--line)", borderBottom: "1px dashed var(--line)", display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
-          <span>{list.length === 0 ? "错题本还是空的。平台做错的题会自动收进来，也可以自己录入。" : "当前筛选下暂无错题，状态很棒。"}</span>
-          {list.length === 0 && (
-            <button type="button" onClick={openCreate} className="primary-btn" style={{ padding: "8px 18px", borderRadius: 8 }}>＋ 录入第一道错题</button>
-          )}
+        <div style={{ padding: "48px 0 64px", borderTop: "1px dashed var(--line)", borderBottom: "1px dashed var(--line)" }}>
+          <Empty
+            title={list.length === 0 ? "错题本还是空的" : "当前筛选下暂无错题"}
+            description={list.length === 0 ? "平台做错的题会自动收进来，也可以自己录入。" : "状态很棒，继续保持。"}
+            action={list.length === 0 ? (
+              <Button variant="primary" size="sm" onClick={openCreate}>＋ 录入第一道错题</Button>
+            ) : null}
+          />
         </div>
       ) : activeSubject ? (
         <>
@@ -649,9 +670,9 @@ export default function WrongBook({ onRedo, onAskAI, onOpenEnglishWrong }) {
                     data-question-id={item.id}
                     className={`note-tree-note${selectedItem?.id === item.id ? " is-active" : ""}`}
                     onClick={() => pickQuestion(item.id)}
-                    title={questionPreview(item)}
+                    title={previewsById.get(item.id)}
                   >
-                    <strong>{index + 1}. {questionPreview(item)}</strong>
+                    <strong>{index + 1}. {previewsById.get(item.id)}</strong>
                     <span>{sourceLine(item)} · {typeLabel(item.type)}</span>
                     <span>{stageMeta(item.review_stage).name} · 复习 {item.review_count || 0} 次 · {item.is_due ? "待复习" : formatTime(item.next_review_at, item.is_due)}</span>
                   </button>

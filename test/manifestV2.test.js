@@ -307,7 +307,7 @@ test('引擎白名单新增 control 与 math，前四项顺序不变', () => {
   assert.deepEqual(manifest.ENGINE_IDS, ['circuit', 'one-line', 'phasor', 'powerSystem', 'control', 'math']);
   assert.equal(manifest.ENGINE_IDS.length, 6);
   assert.deepEqual(manifest.ENGINE_IDS.slice(0, 4), ['circuit', 'one-line', 'phasor', 'powerSystem']);
-  assert.equal(manifest.ANALYSIS_VERSION, 2);
+  assert.equal(manifest.ANALYSIS_VERSION, 3);
 });
 
 test('自动控制原理绘图清单通过校验且引擎限定为 control', () => {

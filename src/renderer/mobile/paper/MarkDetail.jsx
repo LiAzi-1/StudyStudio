@@ -4,6 +4,7 @@ const CATEGORY_META = {
   new: { label: "生词", className: "" },
   rare: { label: "熟词僻义", className: "is-rare" },
   writing: { label: "写作词汇", className: "is-writing" },
+  read: { label: "阅读标记", className: "is-read" },
 };
 
 const SOURCE_LABELS = {
@@ -30,7 +31,7 @@ function firstLine(value) {
   return String(value || "").split("\n")[0].trim();
 }
 
-export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence }) {
+export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence, onChanged }) {
   const [info, setInfo] = useState(null);
   const [meaning, setMeaning] = useState("");
   const [busy, setBusy] = useState(false);
@@ -156,6 +157,23 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
     }
   };
 
+  // 切换分类：与桌面端一致，改完通知父级刷新高亮
+  const changeCategory = async (next) => {
+    if (busy || !next || next === mark.category) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      unwrap(await paperApi().markUpdateCategory({ markId: mark.id, category: next }));
+      setMessage(`已改为「${(CATEGORY_META[next] || {}).label || next}」。`);
+      onChanged?.(next);
+    } catch (err) {
+      setError(err?.message || "修改分类失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="paper-mark-detail">
       <span className={`paper-detail-word ${meta.className}`}>{mark.text}</span>
@@ -172,6 +190,22 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
         <span className="tw-spacer" />
         状态：{status}
       </div>
+
+      {mark.markKind !== "sentence" ? (
+        <div className="paper-detail-cats" role="group" aria-label="切换标记分类">
+          {["new", "rare", "writing", "read"].map((key) => (
+            <button
+              key={key}
+              type="button"
+              className={`paper-detail-cat-btn${mark.category === key ? " is-on" : ""}`}
+              disabled={busy || mark.category === key}
+              onClick={() => changeCategory(key)}
+            >
+              {CATEGORY_META[key].label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       <section className="paper-float-section">
         <h4>释义</h4>

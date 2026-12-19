@@ -269,6 +269,25 @@ export default function PluginManager({ onOpenAnalysis, onOpenPractice }) {
     }
   };
 
+  const seedBuiltin = async () => {
+    if (!api?.seedBundled) return;
+    if (typeof window !== 'undefined' && window.confirm && !window.confirm('把随包内置插件安装到插件目录？已存在的插件会被跳过。')) return;
+    setBusyId('__seed__');
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.seedBundled({ confirm: true });
+      if (!res?.success) throw new Error(res?.message || res?.error || '安装失败');
+      const seeded = Array.isArray(res.seeded) ? res.seeded : [];
+      setNotice(seeded.length ? `已安装 ${seeded.length} 个内置插件，普通插件默认停用，请确认后启用。` : '没有需要安装的内置插件。');
+      await reload();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setBusyId('');
+    }
+  };
+
   const upgradeBuiltin = async (item) => {
     if (!api?.updateBundled) return;
     setBusyId(item.id);
@@ -293,6 +312,8 @@ export default function PluginManager({ onOpenAnalysis, onOpenPractice }) {
       const res = await api.setEnabled(plugin.id, !plugin.enabled);
       if (!res?.success) throw new Error(res?.error || '操作失败');
       setPlugins((prev) => prev.map((item) => (item.id === plugin.id ? { ...item, enabled: res.plugin.enabled } : item)));
+      // 立即广播启停变更：侧栏 tab 与当前页面即时同步（停用即消失 / 并跳回主控制台）
+      try { window.dispatchEvent(new Event('studystudio:plugins-changed')); } catch { /* 忽略 */ }
     } catch (err) {
       setError(err?.message || String(err));
     } finally {
@@ -548,7 +569,7 @@ export default function PluginManager({ onOpenAnalysis, onOpenPractice }) {
                     style={BTN(false)}
                     onClick={async () => {
                       if (!plugin.enabled && api?.setEnabled) {
-                        try { await api.setEnabled(plugin.id, true); await reload(); } catch { /* 进入后再处理 */ }
+                        try { await api.setEnabled(plugin.id, true); await reload(); try { window.dispatchEvent(new Event('studystudio:plugins-changed')); } catch { /* 忽略 */ } } catch { /* 进入后再处理 */ }
                       }
                       onOpenPractice?.(plugin.id);
                     }}

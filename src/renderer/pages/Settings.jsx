@@ -7,6 +7,9 @@ import StorageSettings from '../components/StorageSettings.jsx';
 import InteropPanel from '../components/InteropPanel.jsx';
 import appLogo from '../assets/openexam-app-icon.png';
 import { useDialog } from '../components/DialogProvider.jsx';
+import { Field, Input } from '../components/ui/Field.jsx';
+import Button from '../components/ui/Button.jsx';
+import { getColorBlind, setColorBlind } from '../utils/a11yPrefs.js';
 import {
   getFontScale,
   setFontScale,
@@ -148,6 +151,9 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
   const [resetScope, setResetScope] = useState({ notes: false, studyPlan: false, subjects: false });
   const [backupStats, setBackupStats] = useState(null);
   const [localBackups, setLocalBackups] = useState(null);
+  const [navQuery, setNavQuery] = useState('');
+  const [colorBlind, setColorBlindState] = useState(() => getColorBlind());
+  const [auditItems, setAuditItems] = useState(null);
   const [fontScale, setFontScaleState] = useState(() => getFontScale());
   const [nameValue, setNameValue] = useState(String(profile?.name || '考生用户'));
   const [avatarPreview, setAvatarPreview] = useState(String(profile?.avatar || ''));
@@ -186,6 +192,15 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
       }
     };
     loadLocalBackups();
+    const loadAudit = async () => {
+      try {
+        const result = await window.openexam?.audit?.list?.({ limit: 100 });
+        if (mounted && result?.success) setAuditItems(result.items || []);
+      } catch (error) {
+        console.error('读取审计日志失败:', error);
+      }
+    };
+    loadAudit();
     return () => { mounted = false; };
   }, [activeSection]);
 
@@ -728,9 +743,22 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
       return;
     }
 
+    // 恢复预览：先只读校验备份并展示库内容摘要，确认后才真正覆盖
+    let previewLine = '';
+    try {
+      const preview = await window.openexam?.db?.previewLocalBackup?.(backup.name);
+      if (preview && preview.success === false) {
+        await showAlert({ title: '备份校验失败', message: preview.error || '无法读取该备份文件', tone: 'danger' });
+        return;
+      }
+      if (preview?.success && preview?.counts) {
+        previewLine = `\n\n预览：题库 ${preview.counts.questions || 0} 题、试卷 ${preview.counts.papers || 0} 份。`;
+      }
+    } catch (_) { /* 预览失败不阻断，只是少了摘要 */ }
+
     const confirmed = await showConfirm({
       title: '从本地备份恢复',
-      message: `将用 ${formatBackupTime(backup.createdAt)} 的${backup.kind === 'auto' ? '自动' : '手动'}备份覆盖当前数据库（题库、练习记录、错题、设置与 AI 会话等）。备份之后产生的改动会丢失，是否继续？`,
+      message: `将用 ${formatBackupTime(backup.createdAt)} 的${backup.kind === 'auto' ? '自动' : '手动'}备份覆盖当前数据库（题库、练习记录、错题、设置与 AI 会话等）。${previewLine}\n\n备份之后产生的改动会丢失，是否继续？`,
       confirmText: '确认恢复',
       cancelText: '取消',
       tone: 'danger',
@@ -753,6 +781,108 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
       setBackupBusy('');
     }
   };
+
+  // W11 审计日志：读取 / 清空
+  const refreshAudit = async () => {
+    try {
+      const result = await window.openexam?.audit?.list?.({ limit: 100 });
+      if (result?.success) setAuditItems(result.items || []);
+    } catch { /* 忽略 */ }
+  };
+  const clearAudit = async () => {
+    const ok = await showConfirm?.({ title: '清空审计日志', message: '将删除全部操作留痕记录，且不可恢复。', confirmText: '清空', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await window.openexam?.audit?.clear?.();
+      setAuditItems([]);
+      showToast?.({ title: '已清空', message: '审计日志已删除', tone: 'success' });
+    } catch (error) {
+      await showAlert?.({ title: '清空失败', message: error?.message || '未知错误', tone: 'danger' });
+    }
+  };
+
+  // W11 设置导入 / 导出（仅偏好与 AI 配置，不含学习数据）
+  const SETTINGS_EXPORT_KEYS = ['openexam_theme', 'openexam_font_scale', 'openexam_ai_settings', 'openexam_language_pref'];
+  const handleExportSettings = async () => {
+    try {
+      const payload = { kind: 'studystudio-settings', version: 1, exportedAt: new Date().toISOString(), settings: {} };
+      SETTINGS_EXPORT_KEYS.forEach((key) => {
+        try {
+          const value = localStorage.getItem(key);
+          if (value !== null) payload.settings[key] = value;
+        } catch { /* 忽略 */ }
+      });
+      try {
+        const ai = await window.openexam?.db?.getAISettings?.();
+        if (ai) payload.settings.openexam_ai_settings = JSON.stringify(ai);
+      } catch { /* 忽略 */ }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `studystudio-settings-${Date.now()}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast?.({ title: '设置已导出', message: '仅包含偏好与 AI 配置，不含学习数据', tone: 'success' });
+    } catch (error) {
+      await showAlert?.({ title: '导出设置失败', message: error?.message || '未知错误', tone: 'danger' });
+    }
+  };
+
+  const handleImportSettings = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const data = JSON.parse(await file.text());
+        if (data?.kind && data.kind !== 'studystudio-settings') throw new Error('不是本应用导出的设置文件');
+        const source = data?.settings && typeof data.settings === 'object' ? data.settings : {};
+        let applied = 0;
+        for (const [key, value] of Object.entries(source)) {
+          if (key === 'openexam_ai_settings') continue;
+          try { localStorage.setItem(key, String(value)); applied += 1; } catch { /* 忽略 */ }
+        }
+        if (source.openexam_ai_settings) {
+          try {
+            const ai = JSON.parse(source.openexam_ai_settings);
+            await window.openexam?.db?.saveAISettings?.(ai);
+            applied += 1;
+          } catch { /* AI 配置损坏则跳过 */ }
+        }
+        showToast?.({ title: '设置已导入', message: `已应用 ${applied} 项，界面将刷新生效`, tone: 'success' });
+        setTimeout(() => window.location.reload(), 600);
+      } catch (error) {
+        await showAlert?.({ title: '导入设置失败', message: error?.message || '文件格式不正确', tone: 'danger' });
+      }
+    };
+    input.click();
+  };
+
+  const toggleColorBlind = (on) => {
+    setColorBlindState(on);
+    setColorBlind(on);
+    showToast?.({ title: on ? '已开启色盲友好配色' : '已关闭色盲友好配色', message: on ? '对错与状态改用蓝/朱红，红绿色盲也能区分' : '恢复默认红绿配色', tone: 'success' });
+  };
+
+  const handleResetDefaults = async () => {
+    const ok = await showConfirm?.({
+      title: '恢复默认设置',
+      message: '将把显示与偏好设置恢复为默认（含主题、字号），不影响学习数据与 AI 配置。',
+      confirmText: '恢复默认',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try { handleResetFontScale(); } catch { /* 忽略 */ }
+    try { localStorage.removeItem('openexam_theme'); } catch { /* 忽略 */ }
+    showToast?.({ title: '已恢复默认', message: '显示与偏好设置已还原', tone: 'success' });
+  };
+
+  const navActionStyle = { textAlign: 'left', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-soft)', color: 'var(--muted)', fontSize: 12, cursor: 'pointer' };
 
   const navItems = [
     { id: 'profile', label: '个人资料', icon: <NavIcon type="user" /> },
@@ -778,10 +908,10 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
           </div>
           <h2 style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.5px", margin: 0 }}>系统设置</h2>
           {onBack && (
-            <button onClick={onBack} style={{ marginLeft: "auto", background: "var(--surface)", border: "1px solid var(--line)", padding: "6px 12px", borderRadius: 6, fontSize: 13, fontWeight: 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, transition: "all 0.2s" }} onMouseOver={e => { e.target.style.background = "var(--surface-soft)"; }} onMouseOut={e => { e.target.style.background = "var(--surface)"; }}>
+            <Button variant="secondary" size="md" onClick={onBack} style={{ marginLeft: "auto" }}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
               返回
-            </button>
+            </Button>
           )}
         </div>
       </header>
@@ -789,7 +919,16 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
       <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 32, flex: 1, minHeight: 0, paddingBottom: 20 }}>
         {/* Navigation */}
         <nav style={{ display: "flex", flexDirection: "column", gap: 6, paddingRight: 20, borderRight: "1px solid var(--line)" }}>
-          {navItems.map(item => (
+          <div style={{ position: 'relative', marginBottom: 4 }}>
+            <input
+              value={navQuery}
+              onChange={(event) => setNavQuery(event.target.value)}
+              placeholder="搜索设置…"
+              spellCheck={false}
+              style={{ width: '100%', boxSizing: 'border-box', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-soft)', color: 'var(--text)', fontSize: 12, outline: 'none' }}
+            />
+          </div>
+          {navItems.filter((item) => !navQuery.trim() || item.label.includes(navQuery.trim())).map(item => (
             <button key={item.id} onClick={() => setActiveSection(item.id)}
               style={{
                 display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 8, border: "none", cursor: "pointer", transition: "all 0.2s", fontSize: 13, fontWeight: activeSection === item.id ? 600 : 500,
@@ -802,6 +941,11 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
               {item.label}
             </button>
           ))}
+          <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--line)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button type="button" onClick={handleImportSettings} style={navActionStyle}>导入设置</button>
+            <button type="button" onClick={handleExportSettings} style={navActionStyle}>导出设置</button>
+            <button type="button" onClick={handleResetDefaults} style={navActionStyle}>恢复默认</button>
+          </div>
         </nav>
 
         {/* Content Area */}
@@ -898,15 +1042,15 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                 </div>
 
                 <div className="profile-fields">
-                  <label htmlFor="profile-name">名字</label>
-                  <input
-                    id="profile-name"
-                    value={nameValue}
-                    maxLength={24}
-                    placeholder="例如：小林"
-                    onChange={(event) => setNameValue(event.target.value)}
-                  />
-                  <p className="profile-hint">显示在右上角与头像旁，最多 24 个字。</p>
+                  <Field label="名字" htmlFor="profile-name" hint="显示在右上角与头像旁，最多 24 个字。">
+                    <Input
+                      id="profile-name"
+                      value={nameValue}
+                      maxLength={24}
+                      placeholder="例如：小林"
+                      onChange={(event) => setNameValue(event.target.value)}
+                    />
+                  </Field>
                   <button type="button" className="profile-btn is-primary" onClick={handleSaveProfile} style={{ alignSelf: "flex-start", marginTop: 6 }}>
                     保存资料
                   </button>
@@ -951,10 +1095,10 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                   <h4 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px 0", color: "var(--text)" }}>题目导入模板</h4>
                   <p style={{ fontSize: 11, color: "var(--muted)", margin: 0 }}>支持 CSV 格式，包含题目、选项、答案、解析等必需字段</p>
                 </div>
-                <button onClick={downloadTemplate} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 6, border: "1px solid var(--accent)", background: "transparent", color: "var(--accent)", fontSize: 12, fontWeight: 600, cursor: "pointer", transition: "all 0.2s" }} onMouseOver={e => { e.target.style.background = "var(--accent)"; e.target.style.color = "#fff"; }} onMouseOut={e => { e.target.style.background = "transparent"; e.target.style.color = "var(--accent)"; }}>
+                <Button variant="outline" size="sm" onClick={downloadTemplate}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   下载模板
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -976,18 +1120,14 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                     {FONT_SCALE_PRESETS.map((preset) => {
                       const active = Math.abs(fontScale - preset.value) < 0.001;
                       return (
-                        <button
+                        <Button
                           key={preset.id}
+                          variant={active ? "primary" : "secondary"}
+                          size="sm"
                           onClick={() => handleFontScaleChange(preset.value)}
-                          style={{
-                            padding: "8px 14px", borderRadius: 8, cursor: "pointer", fontSize: 13, fontWeight: 600, transition: "all 0.2s", border: active ? "1px solid var(--accent)" : "1px solid var(--line)",
-                            background: active ? "var(--accent)" : "var(--surface)", color: active ? "#fff" : "var(--text)",
-                          }}
-                          onMouseOver={e => { if (!active) e.currentTarget.style.background = "var(--surface-soft)"; }}
-                          onMouseOut={e => { if (!active) e.currentTarget.style.background = "var(--surface)"; }}
                         >
                           {preset.label}
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
@@ -1012,17 +1152,26 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                   <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.6 }}>
                     提示：仅题目文字放大，按钮、导航与间距不变。
                   </div>
-                  <button
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={handleResetFontScale}
                     disabled={Math.abs(fontScale - DEFAULT_FONT_SCALE) < 0.001}
-                    style={{
-                      padding: "8px 14px", borderRadius: 8, border: "1px solid var(--line)", background: "transparent", color: "var(--muted)", fontSize: 12, fontWeight: 600,
-                      cursor: Math.abs(fontScale - DEFAULT_FONT_SCALE) < 0.001 ? "not-allowed" : "pointer", opacity: Math.abs(fontScale - DEFAULT_FONT_SCALE) < 0.001 ? 0.5 : 1,
-                    }}
                   >
                     恢复默认
-                  </button>
+                  </Button>
                 </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap", padding: "16px 0", borderBottom: "1px solid var(--line)" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <h4 style={{ fontSize: 14, fontWeight: 600, margin: 0, color: "var(--text)" }}>色盲友好配色</h4>
+                  <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>用蓝 / 朱红替代红绿，红绿色盲用户也能区分对错与状态</p>
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 12, color: "var(--text)" }}>
+                  <input type="checkbox" checked={colorBlind} onChange={(e) => toggleColorBlind(e.target.checked)} />
+                  开启
+                </label>
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1057,6 +1206,25 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                 <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>数据管理</h3>
                 <p style={{ fontSize: 12, color: "var(--muted)" }}>支持导出完整备份、导入恢复个人历史与自定义内容，也可一键重置当前账号状态</p>
               </div>
+
+              {(() => {
+                const latest = (localBackups?.backups || [])[0];
+                const lastMs = latest ? new Date(latest.createdAt).getTime() : 0;
+                const days = lastMs ? Math.floor((Date.now() - lastMs) / 86400000) : null;
+                if (days !== null && days < 7) return null;
+                return (
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderRadius: 10, background: "var(--accent-soft-bg)", border: "1px solid var(--line)", fontSize: 12 }}>
+                    <strong style={{ color: "var(--accent)", flexShrink: 0 }}>备份提醒</strong>
+                    <span style={{ color: "var(--text)" }}>{days === null ? "还没有本地备份，建议立即备份一次以防数据丢失。" : `已 ${days} 天未备份，建议现在备份一次。`}</span>
+                    <button
+                      type="button"
+                      onClick={handleCreateLocalBackup}
+                      disabled={!!backupBusy}
+                      style={{ marginLeft: "auto", padding: "6px 12px", borderRadius: 6, border: "none", background: "var(--accent)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: backupBusy ? "wait" : "pointer", flexShrink: 0 }}
+                    >{backupBusy === 'local' ? '备份中…' : '立即备份'}</button>
+                  </div>
+                );
+              })()}
 
               <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
                 {['练习记录', '错题进度', 'AI 会话', 'AI 配置', '自定义试卷', '导入题库'].map((item) => (
@@ -1127,6 +1295,32 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                 )}
               </div>
 
+              <div style={{ borderTop: "1px solid var(--line)", paddingTop: 16, display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <h4 style={{ fontSize: 14, fontWeight: 600, margin: 0, color: "var(--text)" }}>审计日志</h4>
+                  <span style={{ fontSize: 11, color: "var(--muted)" }}>同步 / 备份 / 恢复 / 冲突 / 报告等操作留痕</span>
+                  <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+                    <button type="button" onClick={refreshAudit} style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid var(--line)", background: "transparent", color: "var(--muted)", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>刷新</button>
+                    <button type="button" onClick={clearAudit} style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid var(--line)", background: "transparent", color: "var(--danger)", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>清空</button>
+                  </div>
+                </div>
+                {auditItems === null ? (
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>正在读取审计日志…</div>
+                ) : auditItems.length === 0 ? (
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>暂无记录。执行同步、备份、恢复等操作后会在这里留下痕迹。</div>
+                ) : (
+                  <div style={{ maxHeight: 240, overflow: "auto", border: "1px solid var(--line)", borderRadius: 8 }}>
+                    {auditItems.map((item, index) => (
+                      <div key={index} style={{ display: "flex", gap: 10, alignItems: "baseline", padding: "6px 10px", borderTop: index ? "1px solid var(--line)" : "none", fontSize: 11.5 }}>
+                        <span style={{ color: "var(--muted)", whiteSpace: "nowrap", flexShrink: 0 }}>{new Date(item.at).toLocaleString()}</span>
+                        <span style={{ padding: "0 6px", borderRadius: 999, fontSize: 10, fontWeight: 700, flexShrink: 0, color: item.ok ? "var(--accent)" : "var(--danger)", background: item.ok ? "var(--accent-soft-bg)" : "rgba(220,38,38,0.12)" }}>{item.action}</span>
+                        <span style={{ color: "var(--text)", wordBreak: "break-all" }}>{item.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 0, borderTop: "1px solid var(--line)" }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "16px 16px 16px 0", background: "transparent", borderRadius: 0, borderRight: "1px solid var(--line)", minWidth: 0 }}>
                   <div style={{ color: "var(--accent)", display: "grid", placeItems: "center", width: 20 }}>
@@ -1143,7 +1337,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                   {backupStats && (
                     <span style={{ fontSize: 10, color: "var(--muted)" }}>上次备份：{backupStats.papers || 0} 卷 / {backupStats.questions || 0} 题 / {backupStats.notes || 0} 篇笔记</span>
                   )}
-                  <button onClick={handleExportAllData} disabled={backupBusy === 'export'} style={{ marginTop: "auto", padding: "8px 0", borderRadius: 6, border: "1px solid var(--accent)", background: "transparent", color: "var(--accent)", fontSize: 12, fontWeight: 600, cursor: backupBusy === 'export' ? 'wait' : 'pointer', opacity: backupBusy === 'export' ? 0.7 : 1 }}>{backupBusy === 'export' ? '正在导出…' : '导出备份文件'}</button>
+                  <Button variant="outline" size="sm" block onClick={handleExportAllData} disabled={backupBusy === 'export'} style={{ marginTop: "auto" }}>{backupBusy === 'export' ? '正在导出…' : '导出备份文件'}</Button>
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "16px", background: "transparent", borderRadius: 0, borderRight: "1px solid var(--line)", minWidth: 0 }}>
@@ -1154,7 +1348,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                     <h4 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px 0", color: "var(--text)" }}>导入恢复</h4>
                     <p style={{ fontSize: 11, color: "var(--muted)", margin: 0, lineHeight: 1.6 }}>从备份文件恢复同一套体验，包含练习历史、错题、笔记、备考待办、科目、设置与聊天记录</p>
                   </div>
-                  <button onClick={handleImportBackupData} disabled={backupBusy === 'import'} style={{ marginTop: "auto", padding: "8px 0", borderRadius: 6, border: "1px solid #566eff", background: "transparent", color: "#566eff", fontSize: 12, fontWeight: 600, cursor: backupBusy === 'import' ? 'wait' : 'pointer', opacity: backupBusy === 'import' ? 0.7 : 1 }}>{backupBusy === 'import' ? '正在导入…' : '选择备份文件'}</button>
+                  <Button variant="secondary" size="sm" block onClick={handleImportBackupData} disabled={backupBusy === 'import'} style={{ marginTop: "auto" }}>{backupBusy === 'import' ? '正在导入…' : '选择备份文件'}</Button>
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "16px 0 16px 16px", background: "transparent", borderRadius: 0, minWidth: 0 }}>
@@ -1179,7 +1373,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                       同时清空科目体系
                     </label>
                   </div>
-                  <button onClick={handleResetUserData} disabled={!!backupBusy} style={{ marginTop: "auto", padding: "8px 0", borderRadius: 6, border: "none", background: "var(--danger)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: backupBusy ? 'not-allowed' : 'pointer', opacity: backupBusy ? 0.7 : 1 }}>恢复新用户状态</button>
+                  <Button variant="danger" size="sm" block onClick={handleResetUserData} disabled={!!backupBusy} style={{ marginTop: "auto" }}>恢复新用户状态</Button>
                 </div>
               </div>
             </div>
@@ -1196,7 +1390,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                     <h3 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: "var(--text)", letterSpacing: "-0.5px" }}>StudyStudio</h3>
                     <span style={{ fontSize: 12, color: "var(--accent)", fontWeight: 700 }}>v{appInfo?.version || '0.2.0'}</span>
                   </div>
-                  <p style={{ fontSize: 13, color: "var(--muted)", margin: 0 }}>考研智能学习空间 · 本地优先 · 多模型 AI 识图</p>
+                  <p style={{ fontSize: 13, color: "var(--muted)", margin: 0 }}>智能学习空间 · 本地优先 · 多模型 AI 识图</p>
                   <div style={{ display: "flex", gap: 10, marginTop: 6, flexWrap: "wrap" }}>
                     <button type="button" onClick={() => handleOpenLink('https://github.com/lmk1010/OpenExam')} style={{ fontSize: 13, color: "var(--accent)", fontWeight: 600, padding: "0", borderRadius: 0, border: "none", background: "transparent", cursor: "pointer" }}>GitHub 仓库</button>
                     <button type="button" onClick={() => handleOpenLink('https://github.com/lmk1010/OpenExam/issues')} style={{ fontSize: 13, color: "var(--accent)", fontWeight: 600, padding: "0", borderRadius: 0, border: "none", background: "transparent", cursor: "pointer" }}>反馈问题</button>
@@ -1212,7 +1406,7 @@ export default function Settings({ onBack, profile, initialSection = 'ai', onPro
                       <h4 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>在线更新</h4>
                       <p style={{ fontSize: 12, color: "var(--muted)", margin: "6px 0 0 0" }}>{getUpdateSummary()}</p>
                     </div>
-                    <button type="button" onClick={handleUpdatePrimary} disabled={checkingUpdate || updateState?.status === 'checking'} style={{ minWidth: 108, height: 38, borderRadius: 12, border: "none", background: "var(--accent)", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer", opacity: checkingUpdate || updateState?.status === 'checking' ? 0.7 : 1 }}>{updatePrimaryLabel}</button>
+                    <Button variant="primary" size="md" onClick={handleUpdatePrimary} disabled={checkingUpdate || updateState?.status === 'checking'} style={{ minWidth: 108 }}>{updatePrimaryLabel}</Button>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
                     <div style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface)", border: "1px solid var(--line)" }}>

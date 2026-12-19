@@ -89,7 +89,7 @@ function list({ paperId, section = '', blockKey = '', cursor = 0, limit = 20 } =
   const target = db();
   const size = Math.min(50, Math.max(1, Number(limit) || 20));
   const start = Math.max(0, Number(cursor) || 0);
-  const clauses = ['s.is_deleted = 0'];
+  const clauses = ['s.is_deleted = 0', 'COALESCE(d.is_deleted, 0) = 0'];
   const params = [];
   if (paperId) { clauses.push('s.paper_id = ?'); params.push(String(paperId)); }
   if (section) { clauses.push('p.section = ?'); params.push(section); }
@@ -98,12 +98,14 @@ function list({ paperId, section = '', blockKey = '', cursor = 0, limit = 20 } =
   const total = target.prepare(`
     SELECT COUNT(*) AS n FROM paper_sentences s
     JOIN paper_paragraphs p ON p.id = s.paragraph_id
+    LEFT JOIN paper_documents d ON d.id = s.paper_id
     WHERE ${clauses.join(' AND ')}
   `).get(...params).n;
 
   const order = paperId ? 'p.idx ASC, s.start_offset ASC' : 's.created_at DESC';
   const rows = target.prepare(`
     SELECT s.id, s.paper_id, s.text, s.parse_status, s.parse_source, s.practice_status, s.practice_count,
+      s.zh_manual, s.parse_json,
       s.paragraph_id, s.start_offset, s.end_offset, s.created_at,
       p.idx AS paragraph_idx, p.block_key, p.section,
       d.title AS paper_title,
@@ -128,6 +130,8 @@ function list({ paperId, section = '', blockKey = '', cursor = 0, limit = 20 } =
       parseSource: row.parse_source,
       practiceStatus: row.practice_status,
       practiceCount: row.practice_count,
+      zhManual: row.zh_manual || '',
+      parseZh: (() => { try { return String(JSON.parse(row.parse_json || '{}').zh || ''); } catch { return ''; } })(),
       refCount: row.ref_count,
       paragraphId: row.paragraph_id,
       paragraphIdx: row.paragraph_idx,
@@ -148,10 +152,31 @@ function softDelete(sentenceId) {
   const id = String(sentenceId || '');
   const sentence = target.prepare('SELECT * FROM paper_sentences WHERE id = ?').get(id);
   if (!sentence) return { ok: false, code: 'E-PAPER-501', message: '长难句不存在' };
-  target.prepare(`
-    UPDATE paper_sentences SET is_deleted = 1, practice_status = 'none', updated_at = ? WHERE id = ?
-  `).run(nowIso(), id);
-  return { ok: true, sentenceId: id };
+  const now = nowIso();
+  const markIds = [];
+  target.transaction(() => {
+    // 级联：把真题卷里对应句子的「sentence」标记一并软删，等于在试卷上解除标记
+    const marks = target.prepare("SELECT id FROM paper_marks WHERE sentence_id = ? AND mark_kind = 'sentence' AND is_deleted = 0").all(id);
+    for (const mark of marks) markIds.push(mark.id);
+    if (markIds.length) {
+      target.prepare("UPDATE paper_marks SET is_deleted = 1, updated_at = ? WHERE sentence_id = ? AND mark_kind = 'sentence' AND is_deleted = 0").run(now, id);
+    }
+    target.prepare(`
+      UPDATE paper_sentences SET is_deleted = 1, practice_status = 'none', updated_at = ? WHERE id = ?
+    `).run(now, id);
+  })();
+  // 删除即进回收站，可恢复（连同试卷上的句子标记一起还原）
+  try {
+    require('../../dataTrash.js').pushItem({
+      kind: 'paper-sentence',
+      label: String(sentence.text || '').slice(0, 60) || id,
+      detail: '长难句',
+      payload: { id, markIds },
+    });
+  } catch (error) {
+    console.warn('[长难句] 写入回收站失败:', error?.message || error);
+  }
+  return { ok: true, sentenceId: id, removedMarks: markIds.length };
 }
 
 function zhManual(sentenceId, zh) {
@@ -313,6 +338,7 @@ async function parse({ sentenceId, force = false } = {}) {
       return {
         ok: true,
         sentenceId: sentence.id,
+        zhManual: sentence.zh_manual || '',
         parse: parseValue,
         mode: `cache-${sentence.parse_source || 'rule'}`,
         source: sentence.parse_source || 'rule',
@@ -347,6 +373,7 @@ async function parse({ sentenceId, force = false } = {}) {
       return {
         ok: true,
         sentenceId: sentence.id,
+        zhManual: sentence.zh_manual || '',
         parse: cached,
         mode: 'cache-ai',
         source: 'ai',
@@ -384,6 +411,7 @@ async function parse({ sentenceId, force = false } = {}) {
         return {
           ok: true,
           sentenceId: sentence.id,
+        zhManual: sentence.zh_manual || '',
           parse: parsed,
           mode: 'ai',
           source: 'ai',
@@ -404,6 +432,7 @@ async function parse({ sentenceId, force = false } = {}) {
     return {
       ok: true,
       sentenceId: sentence.id,
+      zhManual: sentence.zh_manual || '',
       parse: cachedRule,
       mode: 'cache-rule',
       source: 'rule',
@@ -422,6 +451,7 @@ async function parse({ sentenceId, force = false } = {}) {
   return {
     ok: true,
     sentenceId: sentence.id,
+    zhManual: sentence.zh_manual || '',
     parse: fallback.parse,
     mode: 'rule',
     source: 'rule',

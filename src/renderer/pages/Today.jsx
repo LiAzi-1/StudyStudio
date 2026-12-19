@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useDialog } from "../components/DialogProvider.jsx";
+import Button from "../components/ui/Button.jsx";
+import Sticker from "../components/Sticker.jsx";
 
 const KIND_META = {
   vocab: { label: "英语词汇", color: "var(--category-yanyu)", action: "去积累" },
@@ -72,6 +74,12 @@ function formatDate(dateStr) {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · ${week}`;
 }
 
+function todayStr() {
+  const n = new Date();
+  const p = (x) => String(x).padStart(2, "0");
+  return `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`;
+}
+
 function targetText(target) {
   if (!target || target.unit === "once") return "";
   const unit = UNIT_LABEL[target.unit] || "";
@@ -105,12 +113,13 @@ export default function Today({
   const [startingDaily, setStartingDaily] = useState(false);
 
   const load = useCallback(async () => {
-    if (!window.openexam?.todo) return;
+    const todoApi = window.openexam?.todo;
+    if (!todoApi) { setLoading(false); return; }
     const safe = (promise) => Promise.resolve(promise).catch(() => null);
     try {
       const [data, streakData, reviewData, dailyData, englishData] = await Promise.all([
-        window.openexam.todo.getDaily(),
-        window.openexam.todo.getStreak(30),
+        todoApi.getDaily(),
+        todoApi.getStreak(30),
         safe(window.openexam.review?.getTodayQueue?.()),
         safe(window.openexam.dailyPractice?.getToday?.()),
         safe(window.openexam.translationReview?.getStats?.()),
@@ -228,30 +237,41 @@ export default function Today({
   }, []);
 
   if (loading) {
-    return <div className="today-page"><div className="today-loading">加载中…</div></div>;
+    return (
+      <div className="td-page">
+        <div className="td-loading">翻到今天这一页…</div>
+      </div>
+    );
   }
 
+  const remaining = Math.max(0, summary.active - summary.done);
+
   return (
-    <div className="today-page">
-      <header className="today-head">
-        <div>
-          <div className="today-date">{formatDate(daily?.date || "")}</div>
-          <h1 className="today-title">
+    <div className="td-page">
+      <header className="td-head">
+        <div className="td-head-left">
+          <span className="td-datechip">{formatDate(daily?.date || todayStr())}</span>
+          <h1 className="td-title">
             {bankEmpty ? (
               <>{greeting}，先导入一份试卷，今天的练习才跑得动</>
             ) : (
-              <>{greeting}，今天还有 <em>{Math.max(0, summary.active - summary.done)}</em> 件事</>
+              <>
+                {greeting}，今天还有 <em>{remaining}</em> 件事
+                <Sticker variant="lowtable" shape="rect" size={126} rotate={6} />
+              </>
             )}
           </h1>
         </div>
-        <div className="today-head-right">
+        <div className="td-head-right">
           {streak > 0 && (
-            <div className="today-streak" title="连续全部完成的天数">
-              <span className="today-streak-num">{streak}</span>
-              <span className="today-streak-label">天连续</span>
+            <div className="td-stamp" title="连续全部完成的天数">
+              <div>
+                <b>{streak}</b>
+                <span>天连续</span>
+              </div>
             </div>
           )}
-          <button type="button" className="today-manage" onClick={() => setManaging(true)} title="待办设置">
+          <button type="button" className="td-manage" onClick={() => setManaging(true)} title="待办设置">
             <Icon path={SlidersIcon} />
             <span>待办设置</span>
           </button>
@@ -259,70 +279,71 @@ export default function Today({
       </header>
 
       {!bankEmpty && (
-        <div className="today-progress">
-          <div className="today-progress-bar">
-            <div className="today-progress-fill" style={{ width: `${summary.percent}%` }} />
+        <div className="td-progress">
+          <span className="td-progress-label">今日进度</span>
+          <div className="td-progress-track">
+            <div className="td-progress-fill" style={{ width: `${summary.percent}%` }} />
           </div>
-          <span className="today-progress-text">
+          <span className="td-progress-text">
             {summary.done} / {summary.active}
-            {summary.allDone && <em className="today-progress-done">今天全清了</em>}
+            {summary.allDone && <em>今天全清了</em>}
           </span>
         </div>
       )}
 
-      <section className="today-quick">
-        <article className="today-quick-card">
-          <div className="today-quick-head">
+      <div className="td-grid">
+        <section className="td-card has-tape">
+          <div className="td-card-head">
             <div>
-              <span className="today-quick-kicker">复习</span>
-              <h2 className="today-quick-title">今天该复习</h2>
+              <span className="td-kicker">Review</span>
+              <h2 className="td-card-title">今天该复习</h2>
             </div>
-            <span className={`today-quick-badge${reviewTotal || englishDue ? " is-due" : ""}`}>{reviewTotal + englishDue} 道</span>
+            <span className={`td-badge${reviewTotal || englishDue ? " is-due" : ""}`}>{reviewTotal + englishDue} 道</span>
           </div>
 
           {reviewGroups.length > 0 || englishDue > 0 ? (
-            <div className="today-review-groups">
+            <div className="td-review-list">
               {reviewGroups.map((group) => (
                 <button
                   key={group.key}
                   type="button"
-                  className="today-review-row"
+                  className="td-review-row"
                   onClick={() => onStartReview?.(group.items, group)}
                 >
-                  <span className="today-review-dot" style={{ background: subjectColor(group.key) }} />
-                  <span className="today-review-label">{group.label}</span>
-                  <span className="today-review-count">{group.count} 道</span>
-                  <span className="today-review-go">开始 →</span>
+                  <span className="td-review-dot" style={{ background: subjectColor(group.key) }} />
+                  <span className="td-review-label">{group.label}</span>
+                  <span className="td-review-count">{group.count} 道</span>
+                  <span className="td-review-go">开始 →</span>
                 </button>
               ))}
               {englishDue > 0 && (
                 <button
                   type="button"
-                  className="today-review-row"
+                  className="td-review-row"
                   onClick={() => onOpenEnglishReview?.("review")}
                 >
-                  <span className="today-review-dot" style={{ background: subjectColor("english") }} />
-                  <span className="today-review-label">英语词库复习</span>
-                  <span className="today-review-count">{englishDue} 张</span>
-                  <span className="today-review-go">开始 →</span>
+                  <span className="td-review-dot" style={{ background: subjectColor("english") }} />
+                  <span className="td-review-label">英语词库复习</span>
+                  <span className="td-review-count">{englishDue} 张</span>
+                  <span className="td-review-go">开始 →</span>
                 </button>
               )}
             </div>
           ) : (
-            <p className="today-quick-empty">今天没有到期的复习，按 1 / 2 / 4 / 7 / 15 / 30 天的节奏推进。</p>
+            <p className="td-empty-line">今天没有到期的复习，按 1 / 2 / 4 / 7 / 15 / 30 天的节奏推进。</p>
           )}
 
-          <p className="today-quick-hint">在错题本里可以把任意一道题加入今日复习。</p>
-        </article>
+          <p className="td-hint">在错题本里可以把任意一道题加入今日复习。</p>
+        </section>
 
-        <article className="today-quick-card">
-          <div className="today-quick-head">
+        <section className="td-card has-tape">
+          <div className="td-card-head">
             <div>
-              <span className="today-quick-kicker">每日一练</span>
-              <h2 className="today-quick-title">{dailySet ? dailySet.categoryLabel : "抽一组题"}</h2>
+              <span className="td-kicker">Daily</span>
+              <h2 className="td-card-title">{dailySet ? dailySet.categoryLabel : "抽一组题"}</h2>
             </div>
             {dailySet && (
-              <span className={`today-quick-badge${dailyDone ? " is-done" : ""}`}>
+              <span className={`td-badge${dailyDone ? " is-done" : ""}`}>
                 {dailyDone ? "已完成" : dailyAwaitingReview ? "待自评" : `${dailyAnswered}/${dailyTotal}`}
               </span>
             )}
@@ -330,29 +351,32 @@ export default function Today({
 
           {dailySet ? (
             <>
-              <div className="today-daily-meta">
-                <span>{dailyTotal} 题 · 当天固定</span>
+              <div className="td-daily-big">
+                <b>{dailyAnswered}</b>
+                <span>/ {dailyTotal} 题 · 当天固定</span>
+              </div>
+              <div className="td-daily-meta">
                 <span>{dailyDone ? `正确率 ${dailySet.accuracy}%` : dailyAwaitingReview ? "自评完才算完成" : "中断后可继续"}</span>
               </div>
-              <div className="today-daily-bar">
+              <div className="td-progress-track">
                 <div
-                  className="today-daily-bar-fill"
+                  className="td-progress-fill"
                   style={{ width: `${dailyDone ? 100 : (dailyTotal ? Math.round((dailyAnswered / dailyTotal) * 100) : 0)}%` }}
                 />
               </div>
-              <button type="button" className="today-quick-btn" disabled={startingDaily} onClick={openDailyEntry}>
+              <Button className="td-cta" variant="primary" size="md" loading={startingDaily} onClick={openDailyEntry}>
                 {startingDaily ? "准备中…" : (dailyDone ? "再练一遍" : dailyAwaitingReview ? "去自评" : "继续练习")}
-              </button>
+              </Button>
             </>
           ) : dailySubjects.length > 0 ? (
             <>
-              <p className="today-quick-empty">按科目抽 10 道题，当天固定，不重复抽题。</p>
-              <div className="today-daily-subjects">
+              <p className="td-empty-line">按科目抽 10 道题，当天固定，不重复抽题。</p>
+              <div className="td-subject-row">
                 {dailySubjects.map((subject) => (
                   <button
                     key={subject.category}
                     type="button"
-                    className={`today-daily-subject${effectiveDailyCategory === subject.category ? " is-active" : ""}`}
+                    className={`td-subject${effectiveDailyCategory === subject.category ? " is-active" : ""}`}
                     onClick={() => setDailyCategory(subject.category)}
                   >
                     {subject.label}
@@ -360,119 +384,130 @@ export default function Today({
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                className="today-quick-btn"
-                disabled={startingDaily || !effectiveDailyCategory}
+              <Button
+                className="td-cta"
+                variant="primary"
+                size="md"
+                loading={startingDaily}
+                disabled={!effectiveDailyCategory}
                 onClick={startDailyPractice}
               >
                 {startingDaily ? "准备中…" : "开始今日练习"}
-              </button>
+              </Button>
             </>
           ) : (
             <>
-              <p className="today-quick-empty">题库里还没有可练习的题目，先导入一份试卷（也可以上传教材后再让 AI 出题）。</p>
-              <button type="button" className="today-quick-btn" onClick={() => onOpenImport?.()}>
+              <p className="td-empty-line">题库里还没有可练习的题目，先导入一份试卷（也可以上传教材后再让 AI 出题）。</p>
+              <Button className="td-cta" variant="primary" size="md" onClick={() => onOpenImport?.()}>
                 导入第一份试卷
-              </button>
+              </Button>
             </>
           )}
-        </article>
-      </section>
-
-      {bankEmpty && (
-        <section className="today-start-card">
-          <div>
-            <strong>先把题库填起来</strong>
-            <p>导入试卷或上传教材后，每日一练和下面的练习待办会自动可用。</p>
-          </div>
-          <div className="today-start-actions">
-            <button type="button" className="today-quick-btn" onClick={() => onOpenImport?.()}>导入试卷</button>
-            <button type="button" className="today-start-secondary" onClick={() => onOpenMaterials?.()}>上传教材</button>
-          </div>
         </section>
-      )}
+      </div>
 
       {overdue.length > 0 && (
-        <div className="today-overdue">
+        <div className="td-overdue">
           <span>有 {overdue.length} 件昨天以前没做完</span>
           <button type="button" onClick={handleCarryOver}>顺延到今天</button>
         </div>
       )}
 
-      <ul className="today-list">
-        {items.map((item) => {
-          const meta = KIND_META[item.kind] || KIND_META.custom;
-          const done = item.status === "done";
-          const hasTarget = item.target?.unit !== "once" && Number(item.target?.value) > 0;
-          const needsImport = bankEmpty && ["vocab", "essay", "drill"].includes(item.kind);
-          return (
-            <li key={item.id} className={`today-item${done ? " is-done" : ""}`}>
-              <button
-                type="button"
-                className="today-check"
-                style={{ "--dot": meta.color }}
-                onClick={() => toggleDone(item)}
-                aria-label={done ? "标记未完成" : "标记完成"}
-              >
-                {done && <Icon path={CheckIcon} size={13} />}
-              </button>
+      <section className="td-card">
+        <div className="td-card-head">
+          <div>
+            <span className="td-kicker">Checklist</span>
+            <h2 className="td-card-title">今日清单</h2>
+          </div>
+          <span className="td-badge">{summary.done} / {summary.active} 已勾</span>
+        </div>
 
-              <div className="today-item-body">
-                <div className="today-item-line">
-                  <span className="today-item-title">{item.title}</span>
-                  <span className="today-item-kind" style={{ "--dot": meta.color }}>{meta.label}</span>
-                </div>
-                {hasTarget && (
-                  <div className="today-item-meta">
-                    <div className="today-item-bar">
-                      <div className="today-item-bar-fill" style={{ width: `${item.percent}%`, background: meta.color }} />
-                    </div>
-                    <span className="today-item-count">{item.progress} / {targetText(item.target)}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="today-item-actions">
-                {!done && (
-                  <button
-                    type="button"
-                    className="today-go"
-                    onClick={() => (needsImport ? onOpenImport?.() : handleAction(item))}
-                  >
-                    {needsImport ? "去导入" : meta.action}
-                  </button>
-                )}
-                <button type="button" className="today-remove" onClick={() => removeItem(item)} aria-label="删除">
-                  <Icon path={TrashIcon} size={14} />
+        <ul className="td-list">
+          {items.map((item) => {
+            const meta = KIND_META[item.kind] || KIND_META.custom;
+            const done = item.status === "done";
+            const hasTarget = item.target?.unit !== "once" && Number(item.target?.value) > 0;
+            const needsImport = bankEmpty && ["essay", "drill"].includes(item.kind);
+            return (
+              <li key={item.id} className={`td-item${done ? " is-done" : ""}`}>
+                <button
+                  type="button"
+                  className="td-check"
+                  onClick={() => toggleDone(item)}
+                  aria-label={done ? "标记未完成" : "标记完成"}
+                >
+                  {done && <Icon path={CheckIcon} size={13} />}
                 </button>
-              </div>
-            </li>
-          );
-        })}
 
-        <li className="today-add">
-          {adding ? (
-            <input
-              autoFocus
-              className="today-add-input"
-              placeholder="加一件今天要做的事，回车确认"
-              value={draftTitle}
-              onChange={(e) => setDraftTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") submitDraft();
-                if (e.key === "Escape") { setDraftTitle(""); setAdding(false); }
-              }}
-              onBlur={submitDraft}
-            />
-          ) : (
-            <button type="button" className="today-add-btn" onClick={() => setAdding(true)}>
-              <Icon path={PlusIcon} size={15} />
-              <span>加一件今天的事</span>
-            </button>
-          )}
-        </li>
-      </ul>
+                <div className="td-item-body">
+                  <div className="td-item-line">
+                    <span className="td-item-title">{item.title}</span>
+                    <span className="td-kind" style={{ "--dot": meta.color }}>{meta.label}</span>
+                  </div>
+                  {hasTarget && (
+                    <div className="td-item-meta">
+                      <div className="td-item-bar">
+                        <div className="td-item-bar-fill" style={{ width: `${item.percent}%`, background: meta.color }} />
+                      </div>
+                      <span className="td-item-count">{item.progress} / {targetText(item.target)}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="td-item-actions">
+                  {!done && (
+                    <button
+                      type="button"
+                      className="td-go"
+                      onClick={() => (needsImport ? onOpenImport?.() : handleAction(item))}
+                    >
+                      {needsImport ? "去导入" : meta.action}
+                    </button>
+                  )}
+                  <button type="button" className="td-remove" onClick={() => removeItem(item)} aria-label="删除">
+                    <Icon path={TrashIcon} size={14} />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+
+          <li>
+            {adding ? (
+              <input
+                autoFocus
+                className="td-add-input"
+                placeholder="加一件今天要做的事，回车确认"
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") submitDraft();
+                  if (e.key === "Escape") { setDraftTitle(""); setAdding(false); }
+                }}
+                onBlur={submitDraft}
+              />
+            ) : (
+              <button type="button" className="td-add" onClick={() => setAdding(true)}>
+                <Icon path={PlusIcon} size={15} />
+                <span>加一件今天的事</span>
+              </button>
+            )}
+          </li>
+        </ul>
+      </section>
+
+      {bankEmpty && (
+        <section className="td-empty-start">
+          <div>
+            <strong>先把题库填起来</strong>
+            <p>导入试卷或上传教材后，每日一练和上面的练习待办会自动可用。</p>
+          </div>
+          <div className="td-empty-actions">
+            <Button className="td-cta" variant="primary" size="md" onClick={() => onOpenImport?.()}>导入试卷</Button>
+            <Button variant="secondary" size="md" onClick={() => onOpenMaterials?.()}>上传教材</Button>
+          </div>
+        </section>
+      )}
 
       {managing && (
         <TemplateManager

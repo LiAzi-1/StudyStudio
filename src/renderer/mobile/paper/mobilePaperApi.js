@@ -33,15 +33,19 @@ const mobilePaperApi = {
 /** 安装全局桥，让复用的桌面 paper 组件可直接工作。 */
 export function installMobilePaperBridge() {
   if (typeof window === 'undefined') return;
-  const root = window.openexam || (window.openexam = {});
-  const review = root.translationReview || (root.translationReview = {});
-  review.paper = mobilePaperApi;
-  const app = root.app || (root.app = {});
-  if (!app.openExternal) {
-    app.openExternal = (url) => {
-      try { window.open(url, '_blank', 'noopener'); } catch { /* 忽略 */ }
-    };
-  }
+  try {
+    const root = window.openexam || (window.openexam = {});
+    const review = root.translationReview || (root.translationReview = {});
+    // 在同时挂了桌面 preload 的混合环境里，translationReview.paper 可能是只读的，
+    // 此时保留桌面桥即可，无需覆盖；纯移动端环境下这里能正常写入。
+    try { review.paper = mobilePaperApi; } catch { /* 只读则沿用已有桥 */ }
+    const app = root.app || (root.app = {});
+    if (!app.openExternal) {
+      app.openExternal = (url) => {
+        try { window.open(url, '_blank', 'noopener'); } catch { /* 忽略 */ }
+      };
+    }
+  } catch { /* 全局桥不可写时静默降级 */ }
 }
 
 export default mobilePaperApi;

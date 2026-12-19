@@ -142,6 +142,14 @@ const ICONS = {
       <path d="m4.5 16.4 7.5 4 7.5-4" />
     </>
   ),
+  chart: (
+    <>
+      <path d="M4 4v16h16" />
+      <path d="M8.2 16.4v-4.6" />
+      <path d="M12.4 16.4V8.2" />
+      <path d="M16.6 16.4V6.4" />
+    </>
+  ),
 };
 
 export const ICON_NAMES = Object.keys(ICONS);

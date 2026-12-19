@@ -1,13 +1,35 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getRoleSettings, isRoleConfigured } from "../store/aiSettings.js";
 import { buildPaperShareText, copyText } from "../utils/paperShare.js";
 import { useDialog } from "../components/DialogProvider.jsx";
+import { Field, Input, Textarea } from "../components/ui/Field.jsx";
+import Button from "../components/ui/Button.jsx";
+import Sticker from "../components/Sticker.jsx";
 
 const CATEGORIES = [
   { key: "math", name: "数学" }, { key: "english", name: "英语" },
   { key: "politics", name: "政治" }, { key: "major", name: "专业课" },
 ];
 const DEFAULT_MIXED_CATEGORIES = CATEGORIES.map((item) => item.key);
+
+// 把「项目真实科目」转换成出题可选项：预设科目用 categoryKey（math/english/...，兼容旧逻辑与英语词库联动），
+// 自定义科目用科目 id 作为 key，并携带 subjectId/name，保存时用于正确归组到该科目。
+function buildCategoryOptions(subjects) {
+  const fallback = CATEGORIES.map((item) => ({ key: item.key, name: item.name, subjectId: "", categoryKey: item.key }));
+  const list = Array.isArray(subjects) ? subjects.filter((item) => item && item.name) : [];
+  if (!list.length) return fallback;
+  const seen = new Set();
+  const options = [];
+  for (const item of list) {
+    const categoryKey = String(item.categoryKey || "").trim();
+    const key = categoryKey || String(item.id || "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    options.push({ key, name: item.name, subjectId: String(item.id || ""), categoryKey });
+  }
+  return options.length ? options : fallback;
+}
+
 const FOCUS_PRESETS = [
   { key: "standard", name: "通用组卷" },
   { key: "past_paper", name: "历年真题" },
@@ -29,7 +51,7 @@ const ENGLISH_Q_TYPES = [
 ];
 const PROGRESS_PHASES = [
   { min: 0, max: 8, text: "校验配置" },
-  { min: 8, max: 18, text: "组装出卷参数" },
+  { min: 8, max: 18, text: "组装出题参数" },
   { min: 18, max: 76, text: "调用模型生成题目" },
   { min: 76, max: 90, text: "结构化整理题目" },
   { min: 90, max: 99, text: "质量检查与收尾" },
@@ -80,16 +102,12 @@ function getFocusLabel(focus, customFocusName = "") {
   return FOCUS_PRESETS.find((item) => item.key === focus)?.name || focus || "通用组卷";
 }
 
-function getPaperSubject() {
-  return "kaoyan";
-}
-
 function getGeneratedTitle(config = {}) {
   const trackLabel = getTrackLabel();
   const focusLabel = getFocusLabel(config.focus, config.customFocusName);
   const modeLabel = config.mode === "mixed"
     ? "综合组卷"
-    : (CATEGORIES.find((item) => item.key === config.category)?.name || "专项");
+    : (config.subjectName || CATEGORIES.find((item) => item.key === config.category)?.name || "专项");
   const difficultyLabel = DIFFICULTIES.find((item) => item.value === config.difficulty)?.label || "中等";
   return `${trackLabel} · ${focusLabel} · ${modeLabel} · ${difficultyLabel}`;
 }
@@ -102,6 +120,8 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
       customFocusName: "",
       mode: "single",
       category: "math",
+      subjectId: "",
+      subjectName: "",
       mixedCategories: [...DEFAULT_MIXED_CATEGORIES],
       analysisMode: "brief",
       includeCurrentAffairs: false,
@@ -114,7 +134,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
       englishDeck: "",
       englishQType: "cloze",
     };
-    // 去设置配置 AI 后回到本页，保留已经选好的出卷参数
+    // 去设置配置 AI 后回到本页，保留已经选好的出题参数
     try {
       const saved = JSON.parse(sessionStorage.getItem(CONFIG_DRAFT_KEY) || "null");
       return saved && typeof saved === "object" ? { ...defaults, ...saved } : defaults;
@@ -139,11 +159,16 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
   const [editingTitle, setEditingTitle] = useState("");
   const [actionBusy, setActionBusy] = useState("");
   const [englishDecks, setEnglishDecks] = useState([]);
+  const [subjects, setSubjects] = useState([]);
+  const [readingArticles, setReadingArticles] = useState([]);
+  const [articleId, setArticleId] = useState("");
   const { toast: showToast, confirm: showConfirm } = useDialog();
   const progressTimerRef = useRef(null);
   const startedAtRef = useRef(0);
   const generationTokenRef = useRef(0);
   const longWaitWarnedRef = useRef(false);
+
+  const categoryOptions = useMemo(() => buildCategoryOptions(subjects), [subjects]);
 
   const stopProgressTicker = () => {
     if (progressTimerRef.current) {
@@ -189,9 +214,47 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
     return () => { alive = false; };
   }, []);
 
+  // 阅读模块里的外刊文章（AI 出题导入）：可在主界面 AI 出题里直接选用文章出题（联动）。
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const raw = await window.openexam?.translationReview?.paper?.articles?.();
+        const payload = raw?.data ?? raw;
+        const list = Array.isArray(payload?.articles) ? payload.articles : [];
+        if (alive) setReadingArticles(list);
+      } catch { /* 英语插件未启用 */ }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // 真实科目列表：把「题目分类」替换为项目当前实际科目（预设 + 自定义）；科目接口不可用时静默回退到内置四科。
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const list = await window.openexam?.subject?.list?.();
+        if (alive && Array.isArray(list)) setSubjects(list);
+      } catch { /* 科目接口不可用，回退内置分类 */ }
+    })();
+    return () => { alive = false; };
+  }, []);
+
   useEffect(() => {
     try { sessionStorage.setItem(CONFIG_DRAFT_KEY, JSON.stringify(config)); } catch { /* 存不下只影响草稿 */ }
   }, [config]);
+
+  // 科目列表变化后，若当前选中分类已不存在（例如删除了预设科目），自动回落到第一个真实科目。
+  useEffect(() => {
+    if (!categoryOptions.length) return;
+    const hasSelected = config.mode === "mixed"
+      ? (Array.isArray(config.mixedCategories) && config.mixedCategories.some((key) => categoryOptions.some((option) => option.key === key)))
+      : categoryOptions.some((option) => option.key === config.category);
+    if (hasSelected) return;
+    setConfig((prev) => (prev.mode === "mixed"
+      ? { ...prev, mixedCategories: [categoryOptions[0].key] }
+      : { ...prev, category: categoryOptions[0].key, subjectId: categoryOptions[0].subjectId, subjectName: categoryOptions[0].name }));
+  }, [categoryOptions, config.mode, config.category, config.mixedCategories]);
 
   useEffect(() => {
     if (generated?.title) {
@@ -250,11 +313,43 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
 
     try {
       const settings = getRoleSettings("teacher");
+      const selected = categoryOptions.find((item) => item.key === config.category);
       const categoryText = config.mode === "mixed"
-        ? config.mixedCategories.map((key) => CATEGORIES.find((c) => c.key === key)?.name || key).join("、")
-        : (CATEGORIES.find((c) => c.key === config.category)?.name || config.category);
+        ? config.mixedCategories.map((key) => categoryOptions.find((c) => c.key === key)?.name || key).join("、")
+        : (selected?.name || config.subjectName || config.category);
+      // 把真实科目名/科目 id 透传给主进程，让提示词按项目实际科目出题，并用于保存归组。
+      let effectiveConfig = config.mode === "mixed"
+        ? { ...config, subjectNames: config.mixedCategories.map((key) => categoryOptions.find((c) => c.key === key)?.name).filter(Boolean) }
+        : { ...config, subjectName: selected?.name || config.subjectName || "", subjectId: selected?.subjectId || config.subjectId || "" };
+      // 联动阅读模块：选了外刊文章时，把文章正文交给主进程按阅读理理解风格出 5 道题
+      const pickedArticle = articleId ? readingArticles.find((item) => item.id === articleId) : null;
+      if (pickedArticle) {
+        let articleText = "";
+        try {
+          const raw = await window.openexam?.translationReview?.paper?.get?.({ paperId: pickedArticle.id });
+          const payload = raw?.data ?? raw;
+          const paragraphs = Array.isArray(payload?.paragraphs) ? payload.paragraphs : [];
+          const bodyCount = Number(pickedArticle.bodyCount) || paragraphs.length;
+          articleText = paragraphs.slice(0, bodyCount).map((item) => String(item.text || "")).join("\n").slice(0, 9000);
+        } catch { articleText = ""; }
+        if (!articleText) {
+          const msg = "读取所选文章正文失败，请确认阅读模块中的文章仍然存在。";
+          finishWithError(msg, "生成失败", "error");
+          return;
+        }
+        effectiveConfig = {
+          ...effectiveConfig,
+          mode: "single",
+          category: "english",
+          subjectName: "英语",
+          subjectId: "",
+          count: 5,
+          article: { id: pickedArticle.id, title: pickedArticle.title, text: articleText },
+        };
+        pushFeedback("info", `已选文章《${pickedArticle.title}》，按阅读理理解风格出 5 道题。`);
+      }
       pushFeedback("info", `参数已提交：${getTrackLabel()} / ${config.count}题 / ${categoryText}`);
-      const result = await window.openexam.ai.generatePaper(settings, config);
+      const result = await window.openexam.ai.generatePaper(settings, effectiveConfig);
       if (generationTokenRef.current !== token) return;
       if (result.success && result.questions?.length) {
         stopProgressTicker();
@@ -292,13 +387,25 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
     finishWithError("已取消本次生成，请调整参数后重试。", "已取消", "warning");
   };
 
+  // 解析当前出题选择对应的真实科目（用于保存归组 / 标题）。
+  const resolveSelectedSubject = () => {
+    if (config.mode === "mixed") {
+      const names = (config.mixedCategories || [])
+        .map((key) => categoryOptions.find((item) => item.key === key)?.name)
+        .filter(Boolean);
+      return { name: names.length ? names.join("、") : "综合组卷", id: "" };
+    }
+    const option = categoryOptions.find((item) => item.key === config.category);
+    return { name: option?.name || config.subjectName || "未分类", id: option?.subjectId || config.subjectId || "" };
+  };
+
   const getGeneratedPaperPayload = (titleOverride = saveTitle) => ({
     paper: {
       title: String(titleOverride || generated?.title || "AI 智能试卷").trim() || "AI 智能试卷",
       year: new Date().getFullYear(),
       duration: Math.max(20, (generated?.count || 0) * 2),
       type: "ai_exam",
-      subject: getPaperSubject(config),
+      subject: resolveSelectedSubject().name,
       question_count: generated?.count || 0,
       difficulty: config.difficulty,
     },
@@ -315,10 +422,12 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
     }
     setActionBusy(`save:${targetType}`);
     try {
+      const subjectInfo = resolveSelectedSubject();
       const r = await window.openexam.db.saveAIPaper({
         title,
         year: new Date().getFullYear(),
-        subject: getPaperSubject(config),
+        subject: subjectInfo.name,
+        subjectId: subjectInfo.id,
         category: config.mode === "mixed" ? "mixed" : config.category,
         subCategory: config.focus,
         difficulty: config.difficulty,
@@ -498,12 +607,12 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
   return (
     <section className="main-panel module-page ai-generate-page">
       <header className="ai-generate-head">
-        <div className="breadcrumb" style={{ margin: 0 }}>AI 出卷 &gt; 智能生成</div>
+        <div className="breadcrumb" style={{ margin: 0 }}>AI 出题 &gt; 智能生成</div>
         <div className="ai-generate-title-row">
           <div className="ai-generate-mark">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           </div>
-          <h2 className="page-heading">AI 智能出卷</h2>
+          <h2 className="page-heading">AI 智能出题</h2>
           {!isRoleConfigured("teacher") && (
             <div className="ai-generate-warn">
               <span className="ai-generate-warn-pill">
@@ -525,9 +634,43 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
       <div className="ai-generate-body">
         {/* Config Panel */}
         <div className="ai-generate-config">
-          <h3 className="ai-generate-section-title">出卷配置</h3>
+          <h3 className="ai-generate-section-title">出题配置</h3>
 
           <div className="ai-generate-fields">
+            <div>
+              <label className="ai-generate-label">出题素材</label>
+              <div className="ai-generate-chips">
+                <button
+                  type="button"
+                  onClick={() => setArticleId("")}
+                  className={`ai-generate-chip${!articleId ? " is-active" : ""}`}
+                >
+                  按考点自拟
+                </button>
+                {readingArticles.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setArticleId(item.id)}
+                    className={`ai-generate-chip${articleId === item.id ? " is-active" : ""}`}
+                    title={`${item.title}（${item.bodyCount || 0} 段 · ${item.questionCount || 0} 题）`}
+                  >
+                    外刊：{item.title}
+                  </button>
+                ))}
+              </div>
+              {articleId ? (
+                <div className="ai-generate-range-scale" style={{ marginTop: 6 }}>
+                  <span>已选阅读文章：按六级 / 考研阅读理解风格出 5 道四选一题（含答案与解析），与阅读模块共用同一套 AI 配置。</span>
+                </div>
+              ) : null}
+              {!readingArticles.length ? (
+                <div className="ai-generate-range-scale" style={{ marginTop: 6 }}>
+                  <span>还没有外刊文章：在英语插件「阅读」里点「导入外刊文章 · AI 出题」上传后即可在这里选用。</span>
+                </div>
+              ) : null}
+            </div>
+
             <div>
               <label className="ai-generate-label">训练方向</label>
               <div className="ai-generate-chips">
@@ -547,7 +690,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                 ))}
               </div>
               {config.focus === "custom" && (
-                <input
+                <Input
                   value={config.customFocusName}
                   onChange={(e) => setConfig((prev) => ({ ...prev, customFocusName: e.target.value }))}
                   placeholder="输入训练方向，例如：公文写作、算法基础"
@@ -576,7 +719,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                 {config.mode === "mixed" ? "综合题型覆盖" : "题目分类"}
               </label>
               <div className="ai-generate-chips">
-                {CATEGORIES.map((item) => {
+                {categoryOptions.map((item) => {
                   const active = config.mode === "mixed"
                     ? config.mixedCategories.includes(item.key)
                     : config.category === item.key;
@@ -587,7 +730,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                         if (config.mode === "mixed") {
                           toggleMixedCategory(item.key);
                         } else {
-                          setConfig((prev) => ({ ...prev, category: item.key }));
+                          setConfig((prev) => ({ ...prev, category: item.key, subjectId: item.subjectId, subjectName: item.name }));
                         }
                       }}
                       className={`ai-generate-chip${active ? " is-active" : ""}`}
@@ -684,7 +827,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
               </label>
               {config.includeCurrentAffairs && (
                 <div className="ai-generate-checkbox-grid">
-                  <input
+                  <Input
                     type="number"
                     min="7"
                     max="180"
@@ -692,7 +835,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                     onChange={(e) => setConfig((prev) => ({ ...prev, currentAffairsDays: Math.max(7, Math.min(180, Number(e.target.value) || 30)) }))}
                     className="ai-generate-input"
                   />
-                  <input
+                  <Input
                     value={config.currentAffairsKeywords}
                     onChange={(e) => setConfig((prev) => ({ ...prev, currentAffairsKeywords: e.target.value }))}
                     placeholder="关键词，如：人工智能 + 两会 + 数字经济"
@@ -730,6 +873,7 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                 value={config.count}
                 onChange={(e) => setConfig((prev) => ({ ...prev, count: +e.target.value }))}
                 className="ai-generate-range"
+                style={{ "--range-fill": `${((config.count - 5) / 45) * 100}%` }}
               />
               <div className="ai-generate-range-scale">
                 <span>5</span>
@@ -737,16 +881,15 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
               </div>
             </div>
 
-            <div>
-              <label className="ai-generate-label">附加要求 (可选)</label>
-              <textarea
+            <Field label="附加要求（可选）" htmlFor="ai-custom-prompt">
+              <Textarea
+                id="ai-custom-prompt"
                 value={config.customPrompt}
                 onChange={(e) => setConfig((prev) => ({ ...prev, customPrompt: e.target.value }))}
                 placeholder="例如：重点覆盖成语辨析，增加计算机网络和操作系统题。"
                 rows={3}
-                className="ai-generate-input ai-generate-textarea"
               />
-            </div>
+            </Field>
           </div>
 
           {error && <div className="ai-generate-error">
@@ -817,12 +960,12 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-                <button onClick={() => handleStartHistoryPaper(lastSavedPaper)} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--success-border)", background: "var(--surface)", color: "var(--success)", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
+                <Button variant="success-outline" size="sm" onClick={() => handleStartHistoryPaper(lastSavedPaper)}>
                   立即使用
-                </button>
-                <button onClick={() => setShowHistory((prev) => !prev)} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--success-border)", background: "var(--surface-overlay-soft)", color: "var(--success)", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
+                </Button>
+                <Button variant="success-outline" size="sm" onClick={() => setShowHistory((prev) => !prev)}>
                   {showHistory ? "收起列表" : "查看已保存"}
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -831,9 +974,9 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
             <div style={{ border: "1px solid var(--line)", borderRadius: 10, background: "var(--surface)", padding: "12px 12px 10px", display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>已保存试卷 / 练习{historyPapers.length ? `（${historyPapers.length}）` : ""}</div>
-                <button onClick={loadHistoryPapers} disabled={historyLoading} style={{ border: "none", background: "transparent", color: "var(--accent)", fontSize: 11, cursor: historyLoading ? "wait" : "pointer" }}>
+                <Button variant="ghost" size="sm" onClick={loadHistoryPapers} disabled={historyLoading}>
                   {historyLoading ? "刷新中..." : "刷新"}
-                </button>
+                </Button>
               </div>
               {historyError ? (
                 <div style={{ fontSize: 11, color: "var(--danger)", lineHeight: 1.5 }}>{historyError}</div>
@@ -849,11 +992,10 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                       <div style={{ minWidth: 0, flex: 1 }}>
                         {isEditing ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                            <input
+                            <Input
                               value={editingTitle}
                               onChange={(e) => setEditingTitle(e.target.value)}
                               placeholder="输入新的名称"
-                              style={{ width: "100%", padding: "7px 9px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--text)", fontSize: 12, outline: "none" }}
                             />
                             <div style={{ fontSize: 10, color: "var(--muted)" }}>仅修改保存名称，不影响题目内容。</div>
                           </div>
@@ -876,42 +1018,47 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
                       <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}>
                         {isEditing ? (
                           <>
-                            <button
+                            <Button
+                              variant="outline"
+                              size="sm"
                               onClick={() => handleConfirmRenamePaper(paper.id)}
                               disabled={isBusy}
-                              style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid var(--accent-border-soft)", background: "var(--accent-soft-bg)", color: "var(--accent)", fontSize: 11, cursor: isBusy ? "wait" : "pointer", fontWeight: 600 }}
                             >
                               {actionBusy === `rename:${paper.id}` ? "保存中..." : "保存"}
-                            </button>
-                            <button
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
                               onClick={handleCancelRenamePaper}
                               disabled={isBusy}
-                              style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--muted)", fontSize: 11, cursor: isBusy ? "wait" : "pointer", fontWeight: 600 }}
                             >
                               取消
-                            </button>
+                            </Button>
                           </>
                         ) : (
                           <>
-                            <button
+                            <Button
+                              variant={paper.type === "ai_practice" ? "success-outline" : "outline"}
+                              size="sm"
                               onClick={() => handleStartHistoryPaper(paper)}
-                              style={{ padding: "5px 10px", borderRadius: 6, border: `1px solid ${meta.border}`, background: meta.background, color: meta.color, fontSize: 11, cursor: "pointer", fontWeight: 600 }}
                             >
                               {meta.action}
-                            </button>
-                            <button
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
                               onClick={() => handleBeginRenamePaper(paper)}
-                              style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--text)", fontSize: 11, cursor: "pointer", fontWeight: 600 }}
                             >
                               重命名
-                            </button>
-                            <button
+                            </Button>
+                            <Button
+                              variant="danger-outline"
+                              size="sm"
                               onClick={() => handleDeletePaper(paper)}
                               disabled={isBusy}
-                              style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid var(--danger-border)", background: "var(--danger-soft)", color: "var(--danger)", fontSize: 11, cursor: isBusy ? "wait" : "pointer", fontWeight: 600 }}
                             >
                               {actionBusy === `delete:${paper.id}` ? "删除中..." : "删除"}
-                            </button>
+                            </Button>
                           </>
                         )}
                       </div>
@@ -938,28 +1085,27 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
 
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: 12, alignItems: "center" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <input
+                    <Input
                       value={saveTitle}
                       onChange={(e) => setSaveTitle(e.target.value)}
                       placeholder="输入保存名称，例如：言语理解冲刺卷"
-                      style={{ width: "100%", padding: "9px 11px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--text)", fontSize: 12, outline: "none" }}
                     />
                     <div style={{ fontSize: 10, color: "var(--muted)" }}>点击保存后将持久化到本地，重启应用后仍可在“已保存”中继续使用。</div>
                   </div>
 
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                    <button onClick={() => handleSave("ai_exam")} disabled={!!actionBusy} style={{ background: "var(--surface)", color: "var(--accent)", border: "1px solid var(--accent)", fontSize: 11, fontWeight: 600, padding: "7px 12px", borderRadius: 8, cursor: actionBusy ? "wait" : "pointer", transition: "all 0.2s" }}>
+                    <Button variant="outline" size="sm" onClick={() => handleSave("ai_exam")} disabled={!!actionBusy}>
                       {actionBusy === "save:ai_exam" ? "保存中..." : "保存试卷"}
-                    </button>
-                    <button onClick={() => handleSave("ai_practice")} disabled={!!actionBusy} style={{ background: "var(--success-soft)", color: "var(--success)", border: "1px solid var(--success-border)", fontSize: 11, fontWeight: 600, padding: "7px 12px", borderRadius: 8, cursor: actionBusy ? "wait" : "pointer" }}>
+                    </Button>
+                    <Button variant="success-outline" size="sm" onClick={() => handleSave("ai_practice")} disabled={!!actionBusy}>
                       {actionBusy === "save:ai_practice" ? "保存中..." : "保存练习"}
-                    </button>
-                    <button onClick={handleExportGeneratedPdf} disabled={!!actionBusy} style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--line)", fontSize: 11, fontWeight: 600, padding: "7px 12px", borderRadius: 8, cursor: actionBusy ? "wait" : "pointer" }}>
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={handleExportGeneratedPdf} disabled={!!actionBusy}>
                       {actionBusy === "pdf" ? "导出中..." : "导出 PDF"}
-                    </button>
-                    <button onClick={handleShareGenerated} disabled={!!actionBusy} style={{ background: "var(--accent-soft-bg)", color: "var(--accent)", border: "1px solid var(--accent-border-soft)", fontSize: 11, fontWeight: 600, padding: "7px 12px", borderRadius: 8, cursor: actionBusy ? "wait" : "pointer" }}>
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={handleShareGenerated} disabled={!!actionBusy}>
                       {actionBusy === "share" ? "复制中..." : "复制分享"}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -995,11 +1141,17 @@ export default function AIGenerate({ onOpenPaper, onOpenSettings }) {
               </div>
             </div>
           ) : (
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, opacity: 0.5 }}>
-              <div style={{ width: 56, height: 56, borderRadius: 14, background: "var(--surface-soft)", display: "grid", placeItems: "center", color: "var(--muted)" }}>
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <div className="ai-generate-empty">
+              <Sticker variant="study" size={124} shape="photo" tape rotate={-5} className="ai-generate-empty-art" zoom={1.12} focus="50% 42%" />
+              <div className="ai-generate-empty-copy">
+                <h4>还没有生成试卷</h4>
+                <p>在左侧挑好方向、难度和题数，点「开始生成试卷」，AI 会把整份练习写在这里。</p>
               </div>
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>在左侧配置参数后点击生成</div>
+              <ol className="ai-generate-steps">
+                <li><i>1</i><span>选方向 · 组卷模式</span></li>
+                <li><i>2</i><span>定难度 · 题数 · 要求</span></li>
+                <li><i>3</i><span>生成后保存 / 导出 / 开练</span></li>
+              </ol>
             </div>
           )}
         </div>

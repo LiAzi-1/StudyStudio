@@ -162,7 +162,7 @@ export const actions = {
       correctCount,
       totalCount: questions.length,
       accuracy: questions.length > 0 ? Math.round((correctCount / questions.length) * 100) : 0,
-      score: Math.round((correctCount / questions.length) * 100)
+      score: questions.length > 0 ? Math.round((correctCount / questions.length) * 100) : 0
     };
 
     // 保存到数据库

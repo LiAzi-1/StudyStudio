@@ -136,3 +136,18 @@ test('Section C 导语不单独成块', () => {
   assert.equal(labels.some((label) => /Section C/.test(label)), false, JSON.stringify(labels));
   assert.ok(labels.some((label) => /Passage One/.test(label)), JSON.stringify(labels));
 });
+test('粘连题号（36.Jackson / 46.What）可识别，小数与日期不误判', () => {
+  const paragraphs = [
+    'Part Ⅲ Reading Comprehension',
+    'Passage One',
+    '36.Jackson was said to have transferred his ownership of the oak tree to itself.',
+    '46.What does the author mean by the phrase?',
+    '47.The figure rose by 3.5 percent in 2024.6 and then stabilized.',
+  ];
+  const result = build(paragraphs, [true, true, false, false, false]);
+  assert.deepEqual(result.questionNos, [36, 46, 47]);
+  assert.equal(result.flags.fewQuestions, false);
+  assert.equal(result.paragraphMeta[2].questionNo, 36);
+  assert.equal(result.paragraphMeta[3].questionNo, 46);
+  assert.equal(result.paragraphMeta[4].questionNo, 47);
+});

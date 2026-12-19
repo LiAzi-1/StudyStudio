@@ -10,8 +10,9 @@ const crypto = require('crypto');
 const translationReview = require('../../translationReview.js');
 const migrate = require('../paper/migrate.js');
 const { cardWeight, weightedSampleWithoutReplacement } = require('./quizPlan.js');
-const { filterCards, computeBlank, focusTarget } = require('./quizFilters.js');
+const { filterCards, computeBlank, focusTarget, hasUsableExample } = require('./quizFilters.js');
 const { matchExample } = require('./exampleMatch.js');
+const { relateWords } = require('./wordFamily.js');
 const { detectWordBank } = require('../paper/wordBank.js');
 
 const TYPING_QUESTION = 'typing';
@@ -44,6 +45,8 @@ function recordTyping({ cardId = '', sessionId = '', hitRatio = 0, targetTokens 
     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?, ?, ?, ?, ?)
   `).run(makeId('pr'), String(sessionId || ''), id, TYPING_QUESTION, dayKey(), result,
     ratio >= 0.9999 ? 1 : 0, ratio, targetTokens, correctTokens, Math.max(0, Number(durationMs) || 0), nowIso());
+  // 跟打计数 +1：词库列表「次数」随之增长，学习队列只推还没跟打过的词
+  try { translationReview.incrementTypingCount(id); } catch { /* 计数失败不影响跟打结果 */ }
   return { ok: true, result, hitRatio: ratio };
 }
 
@@ -82,15 +85,16 @@ function randomExample(cardId) {
 
 /** 抽题池只取必要列，避免 listCards 的 2000 条上限把大词库后半截截掉 */
 const POOL_COLUMNS = `id, deck_id, primary_category, card_kind, focus_en, focus_blocks,
-  answer_en, prompt_zh, hint_zh, source_no, created_at, state`;
+  answer_en, prompt_zh, hint_zh, source_no, created_at, state, pron`;
 
 function loadPool(scope = {}) {
-  const clauses = ["COALESCE(deleted_at, '') = ''", 'COALESCE(legacy, 0) = 0'];
+  const clauses = ["COALESCE(deleted_at, '') = ''", 'COALESCE(legacy, 0) = 0', "COALESCE(mastered_at, '') = ''", "primary_category <> 'mastered'", 'COALESCE(is_extension, 0) = 0'];
   const params = [];
   const decks = Array.isArray(scope.decks) ? scope.decks.filter(Boolean) : [];
   if (decks.length) {
-    clauses.push(`deck_id IN (${decks.map(() => '?').join(',')})`);
-    params.push(...decks);
+    // 多对多：所属（owner）或收录（import）该词的任一选中词库都纳入出题池
+    clauses.push(`(deck_id IN (${decks.map(() => '?').join(',')}) OR EXISTS (SELECT 1 FROM translation_card_decks l WHERE l.card_id = translation_cards.id AND l.deck_id IN (${decks.map(() => '?').join(',')})))`);
+    params.push(...decks, ...decks);
   }
   const categories = Array.isArray(scope.categories) ? scope.categories.filter(Boolean) : [];
   if (categories.length) {
@@ -119,6 +123,49 @@ function loadCard(cardId) {
     WHERE id = ? AND COALESCE(deleted_at, '') = ''
   `).get(String(cardId || ''));
   return row || null;
+}
+
+/**
+ * 音标清洗：pron 可能含多个音标（空格分隔），取第一个；并去掉音标内部偶发的空格。
+ * /weɪst/ /weɪst/            → /weɪst/
+ * /ˌɒk.jəˈpeɪ.ʃ ə/ /ˌɑː…/    → /ˌɒk.jəˈpeɪ.ʃə/
+ */
+function normalizePron(raw) {
+  const text = String(raw == null ? '' : raw).trim();
+  if (!text) return '';
+  const groups = text.match(/\/[^/]*\//g);
+  if (groups && groups.length) {
+    return `/${groups[0].replace(/\//g, '').replace(/\s+/g, '')}/`;
+  }
+  return text.replace(/\s+/g, '');
+}
+
+/** 词库内具有可用例句的卡片 id 集合（来源：paper_examples，排除选词填空选项表） */
+function exampleCardIds() {
+  const rows = db().prepare(`
+    SELECT DISTINCT card_id, text FROM paper_examples
+    WHERE is_deleted = 0 AND text IS NOT NULL AND text <> ''
+  `).all();
+  const set = new Set();
+  for (const row of rows) {
+    if (row && row.card_id && !detectWordBank(row.text)) set.add(String(row.card_id));
+  }
+  return set;
+}
+
+function cardHasExample(card, exSet) {
+  if (exSet && exSet.has(String(card.id))) return true;
+  return hasUsableExample(card);
+}
+
+/** 「全部已学」等口径：sources 含 'all' / 'typed' 时只统计已学（跟打过或复习过）的卡 */
+function learnedRequired(scope) {
+  const sources = Array.isArray(scope && scope.sources) ? scope.sources : [];
+  return sources.includes('all') || sources.includes('typed');
+}
+
+function isLearned(card, typedSet) {
+  return typedSet.has(card.id) || Number(card.state) > 0;
 }
 
 function focusBlocksOf(card) {
@@ -218,8 +265,12 @@ function buildItem(card) {
 
   return {
     cardId: card.id,
+    pron: normalizePron(card.pron),
     promptZh: card.hint_zh || card.prompt_zh || '',
     focus: focusTarget(card),
+    // 词组标记：让前端把小测词组按「整条默写」处理（可含空格、不锁字数），
+    // 而不是像单词那样在例句里挖锚点逐格填。
+    phrase: String(card.card_kind || '') === 'phrase' || String(card.primary_category || '') === 'phrase',
     exampleId,
     exampleText: blanked ? text : '',
     exampleZh: translation || card.prompt_zh || '',
@@ -232,29 +283,50 @@ function buildItem(card) {
 
 // 设置页实时题量与分类：分类数量按当前词库/词性统计，可抽数量再叠加分类筛选。
 function coverage(scope = {}) {
-  const raw = loadPool({ ...scope, categories: [] });
-  const categoryPool = filterCards(raw, { ...scope, categories: [] }, null);
   const typed = new Set(listTypedCards({ all: true }));
-  const eligible = filterCards(raw, scope, typed);
+  const exSet = exampleCardIds();
+  // 词库范围内全量（忽略分类），用于 total / 例句统计 / 分类计数基数
+  const rawAll = loadPool({ ...scope, categories: [] });
+  const base = learnedRequired(scope) ? rawAll.filter((card) => isLearned(card, typed)) : rawAll;
+  const withExample = base.filter((card) => cardHasExample(card, exSet)).length;
+  const withoutExample = base.length - withExample;
+  // 叠加分类/类型筛选后的实际可抽数量
+  const eligible = filterCards(base, { categories: scope.categories, kinds: scope.kinds, sources: [] }, null);
   const counts = new Map();
-  categoryPool.forEach((card) => {
+  base.forEach((card) => {
     const key = card.primary_category || 'phrase';
     counts.set(key, (counts.get(key) || 0) + 1);
   });
   return {
-    total: eligible.length,
+    total: rawAll.length,
     available: eligible.length,
-    withExample: eligible.length,
-    withoutExample: 0,
+    withExample,
+    withoutExample,
     categoryStats: Array.from(counts, ([category, count]) => ({ category, count })),
   };
 }
 
 function startSession({ scope = {}, count = 20, typedOnly = true } = {}) {
-  const raw = loadPool(scope);
   const typed = new Set(listTypedCards({ all: true }));
-  let pool = filterCards(raw, scope, typed);
-  if (!pool.length) pool = filterCards(raw, scope, null);
+  const exSet = exampleCardIds();
+  // 词库范围内全量（分类交给 filterCards，避免主分类与多分类口径不一致）
+  const raw = loadPool({ ...scope, categories: [] });
+  const base = learnedRequired(scope) ? raw.filter((card) => isLearned(card, typed)) : raw;
+  let pool = filterCards(base, { categories: scope.categories, kinds: scope.kinds, sources: [] }, null);
+  // 小测只在句子语境里挖空：缺例句的卡不参与抽题；显式指定卡片（单卡/错词小测）不受该限制
+  const explicitCards = Array.isArray(scope.cards) && scope.cards.length > 0;
+  let withoutExample = 0;
+  let usedFallbackPool = false;
+  if (!explicitCards) {
+    const withExamplePool = pool.filter((card) => cardHasExample(card, exSet));
+    withoutExample = pool.length - withExamplePool.length;
+    if (withExamplePool.length) {
+      pool = withExamplePool;
+    } else if (pool.length) {
+      // 整批都没有例句：回退到全量池，避免「没有符合条件的词条」
+      usedFallbackPool = true;
+    }
+  }
   if (!pool.length) return { ok: false, code: 'E-PRAC-005', message: '没有符合条件的词条' };
   const stats = cardStatsMap();
   const weightOf = (card) => {
@@ -273,7 +345,7 @@ function startSession({ scope = {}, count = 20, typedOnly = true } = {}) {
     INSERT INTO quiz_sessions (id, scope_json, requested_count, actual_count, status, state_json, started_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)
   `).run(sessionId, JSON.stringify(scope), Number(count) || 0, items.length, JSON.stringify(state), nowIso(), nowIso(), nowIso());
-  return { ok: true, sessionId, count: items.length, items };
+  return { ok: true, sessionId, count: items.length, items, withoutExample, usedFallbackPool };
 }
 
 function loadSession(sessionId) {
@@ -307,22 +379,20 @@ function submitAnswer({ sessionId = '', index = null, userAnswer = '', hintLevel
     ? item.blanks.filter((b) => Number.isFinite(b && b.start) && Number.isFinite(b && b.end) && b.end > b.start)
     : [];
   if (item.blanked && itemText && itemBlanks.length > 1) {
+    // 多空：按各空位在例句里的实际词形拼接（顺序与界面一致）
     expected = itemBlanks.map((b) => itemText.slice(b.start, b.end)).join(' ');
   } else if (item.blanked && itemText && Number.isFinite(itemStart) && Number.isFinite(itemEnd) && itemEnd > itemStart) {
+    // 单空（含词组整条挖空）：判分预期就是例句被挖走的那段实际词形，
+    // 与界面「在例句挖空处填空」一致，用户照着句子填即可。
     expected = itemText.slice(itemStart, itemEnd);
   } else {
     const blank = computeBlank(example, card);
     expected = blank.expected || focusTarget(card);
   }
-  const altAnswers = (() => {
-    try {
-      const raw = JSON.parse((example && example.alt_answers) || '[]');
-      return Array.isArray(raw) ? raw.map((item) => String(item || '').trim()).filter(Boolean) : [];
-    } catch { return []; }
-  })();
-  const normalizeAnswer = (value) => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  const altMatch = altAnswers.find((alt) => normalizeAnswer(alt) === normalizeAnswer(userAnswer));
-  const expectedAnswer = altMatch || expected;
+  // 小测已接入语音听写：播的是例句里的实际词形，必须打出「听到的那个词」才算对。
+  // 因此不再接受例句的「同义答案 / alt_answers」——换个近义词填进来算错，
+  // 这正是练听力的本意（同义、近义表达只在卡片里作记忆参考，不参与小测判分）。
+  const expectedAnswer = expected;
   // 本轮首次作答才允许计入正确率；之后即使无提示拼对，也只完成本题，不洗白错题。
   const attempts = loaded.state.attempts || {};
   const previous = attempts[idx] || { count: loaded.state.answers?.[idx] ? 1 : 0, wrong: 0, hintUsed: false };
@@ -424,6 +494,115 @@ function resumeSession() {
   return { ok: true, session: null };
 }
 
+function shuffled(list) {
+  const copy = Array.isArray(list) ? list.slice() : [];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/** 中文释义精简：只取前两个义项，避免匹配选项里塞满整段词典释义 */
+function briefZh(text, max = 34) {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const parts = raw.split(/[,，;；、]/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join('，');
+  const base = parts || raw;
+  return base.length > max ? `${base.slice(0, max)}…` : base;
+}
+
+/** 形近/同根易混候选池：整个词库里可作为干扰项的单字词条（带中英释义） */
+function loadDistractorPool() {
+  return db().prepare(`
+    SELECT id, focus_en, hint_zh FROM translation_cards
+    WHERE COALESCE(deleted_at, '') = '' AND COALESCE(legacy, 0) = 0 AND COALESCE(is_extension, 0) = 0
+      AND COALESCE(focus_en, '') <> '' AND COALESCE(hint_zh, '') <> ''
+  `).all().filter((row) => !/\s/.test(String(row.focus_en || '').trim()));
+}
+
+/**
+ * 生词「中英匹配」测试：每题给一个中文/英文，选项里全部是形近易混词，避免一眼选出。
+ * - 方向交替：en2zh（看英文选中文释义） / zh2en（看中文选英文单词）
+ * - 干扰项用 relateWords 从全库挑「易混/同根」，不足再用同长度同首字母兜底
+ */
+function buildMatchRound({ scope = {}, count = 20 } = {}) {
+  // 允许显式指定卡片集合（scope.cards）：两段式复习用选定的「阅读词汇」子集出匹配题；
+  // 未指定时沿用 scope.categories（默认生词）。不再硬编码 new / 仅 state===0，
+  // 这样到期但仍属生词分类的卡片也能进入匹配复习。
+  const pool = loadPool(scope);
+  const eligible = pool.filter((card) => String(card.focus_en || '').trim() && String(card.hint_zh || card.prompt_zh || '').trim());
+  if (!eligible.length) return { ok: false, code: 'E-MATCH-001', message: '没有可测的生词' };
+  const picked = shuffled(eligible).slice(0, Math.max(1, Number(count) || 20));
+  const distractors = loadDistractorPool();
+
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+
+  const pickDistractors = (word, cardId, need, field) => {
+    const scored = [];
+    for (const row of distractors) {
+      if (row.id === cardId) continue;
+      const rel = relateWords(word, row.focus_en);
+      if (!rel) continue;
+      const relScore = rel === 'confusable' ? 3 : 2;
+      scored.push({ row, relScore });
+    }
+    scored.sort((a, b) => b.relScore - a.relScore);
+    const out = [];
+    const seen = new Set();
+    const target = field === 'hint_zh' ? clean(word) : '';
+    void target;
+    for (const { row } of scored) {
+      const text = clean(row[field]);
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+      if (out.length >= need) break;
+    }
+    return out;
+  };
+
+  const items = picked.map((card, i) => {
+    const direction = i % 2 === 0 ? 'en2zh' : 'zh2en';
+    const word = clean(card.focus_en);
+    const zh = clean(card.hint_zh || card.prompt_zh);
+    let prompt = '';
+    let correct = '';
+    let optionTexts = [];
+    if (direction === 'en2zh') {
+      prompt = word;
+      correct = briefZh(zh);
+      optionTexts = [correct, ...pickDistractors(word, card.id, 3, 'hint_zh').map((text) => briefZh(text))];
+    } else {
+      prompt = briefZh(zh);
+      correct = word;
+      optionTexts = [word, ...pickDistractors(word, card.id, 3, 'focus_en')];
+    }
+    // 去重（含正确答案）后打乱
+    const uniq = [];
+    const seen = new Set();
+    for (const text of optionTexts) {
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      uniq.push(text);
+    }
+    const options = shuffled(uniq);
+    return {
+      cardId: card.id,
+      direction,
+      prompt,
+      promptLabel: direction === 'en2zh' ? '选出正确的中文释义' : '选出正确的英文单词',
+      options,
+      answerText: correct,
+      hintZh: zh,
+      word,
+    };
+  }).filter((item) => item.options.length >= 2 && item.answerText);
+
+  if (!items.length) return { ok: false, code: 'E-MATCH-002', message: '可用生词不足，无法生成匹配题' };
+  return { ok: true, items };
+}
+
 module.exports = {
   TYPING_QUESTION,
   QUIZ_QUESTION,
@@ -435,6 +614,7 @@ module.exports = {
   cardStatsMap,
   coverage,
   startSession,
+  buildMatchRound,
   submitAnswer,
   skipQuestion,
   finishSession,

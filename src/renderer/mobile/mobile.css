@@ -1023,3 +1023,386 @@ html[data-phone-preview] .m-app {
   line-height: 1.7;
   margin: 14px 0 0;
 }
+
+/* ===== 移动端「学习」流程（跟打 → 小测 → 一轮结束） ===== */
+.ml-setup-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 6px;
+  color: var(--m-text);
+}
+
+.ml-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.ml-field-label {
+  font-size: 13px;
+  color: var(--m-muted);
+}
+
+.ml-select,
+.ml-num {
+  width: 100%;
+  padding: 12px 14px;
+  font-size: 16px;
+  color: var(--m-text);
+  background: var(--m-bg-soft);
+  border: 1px solid var(--m-line);
+  border-radius: 12px;
+  outline: none;
+}
+
+.ml-select:focus,
+.ml-num:focus {
+  border-color: var(--m-accent);
+}
+
+.ml-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.ml-progress-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--m-text);
+}
+
+.ml-progress-sub {
+  font-size: 13px;
+  color: var(--m-muted);
+}
+
+.ml-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--m-track);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.ml-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--m-accent);
+  transition: width 0.25s ease;
+}
+
+.ml-card {
+  margin-top: 4px;
+}
+
+.ml-hint-zh {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--m-text);
+  line-height: 1.6;
+  margin: 6px 0 14px;
+}
+
+.ml-word-box {
+  position: relative;
+}
+
+.ml-word-box .t-sp-track {
+  min-height: 64px;
+  font-size: 26px;
+  padding: 12px 14px;
+}
+
+.ml-word-box .m-typing-wrap {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+}
+
+.ml-type {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  opacity: 0;
+  font-size: 16px;
+  caret-color: transparent;
+}
+
+.ml-word-box .m-typing-mode {
+  display: none;
+}
+
+.ml-done-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 6px;
+  color: var(--m-text);
+}
+
+.ml-done-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.ml-result-page {
+  padding: 8px 4px 24px;
+  text-align: center;
+}
+
+.ml-result-title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 8px 0 18px;
+  color: var(--m-accent);
+}
+
+.ml-result-stats {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ml-stat {
+  flex: 1;
+  max-width: 120px;
+  background: var(--m-card);
+  border: 1px solid var(--m-line);
+  border-radius: 14px;
+  padding: 16px 10px;
+}
+
+.ml-stat b {
+  display: block;
+  font-size: 26px;
+  color: var(--m-accent);
+  line-height: 1.1;
+}
+
+.ml-stat span {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--m-muted);
+}
+
+.ml-result-page .m-nav {
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ===== 英语学习复习 Hub：分段 + 进度条 + 设置 ===== */
+.mhub {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.mhub-head {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--m-overlay);
+  border-bottom: 1px solid var(--m-line);
+  backdrop-filter: blur(8px);
+}
+
+.mhub-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 分段控件 [学习 | 复习] */
+.mhub-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--m-track);
+}
+
+.mhub-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--m-muted);
+  border-radius: 999px;
+  padding: 6px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.mhub-seg-btn.is-active {
+  background: var(--m-accent);
+  color: var(--m-on-accent);
+}
+
+/* 设置入口按钮 */
+.mhub-settings-btn {
+  margin-left: auto;
+  border: 1px solid var(--m-line);
+  background: transparent;
+  color: var(--m-text);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.mhub-settings-btn:active {
+  background: var(--m-bg-soft);
+}
+
+/* 两条进度条 */
+.mhub-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mhub-prog {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--m-muted);
+}
+
+.mhub-prog-label {
+  flex-shrink: 0;
+  min-width: 56px;
+}
+
+.mhub-prog-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--m-track);
+  overflow: hidden;
+}
+
+.mhub-prog-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--m-accent);
+  transition: width 0.25s ease;
+}
+
+.mhub-prog.is-review .mhub-prog-track i {
+  background: var(--m-sky);
+}
+
+.mhub-prog-pct {
+  flex-shrink: 0;
+  min-width: 34px;
+  text-align: right;
+  color: var(--m-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.mhub-prog-num {
+  flex-shrink: 0;
+  min-width: 52px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 分段内容区：承接 MobileLearn / MobileDecks 的既有布局 */
+.mhub-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 轻量设置面板（底部 sheet） */
+.mhub-sheet-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.mhub-sheet {
+  width: 100%;
+  background: var(--m-card);
+  border-top-left-radius: 18px;
+  border-top-right-radius: 18px;
+  padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  box-shadow: var(--m-shadow);
+}
+
+.mhub-sheet-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--m-text);
+}
+
+.mhub-sheet-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--m-line);
+}
+
+.mhub-sheet-field label {
+  font-size: 14px;
+  color: var(--m-text);
+}
+
+.mhub-sheet-field input {
+  width: 88px;
+  padding: 8px;
+  text-align: center;
+  font-size: 15px;
+  color: var(--m-text);
+  background: var(--m-bg-soft);
+  border: 1px solid var(--m-line);
+  border-radius: 8px;
+}
+
+.mhub-sheet-field input:focus {
+  outline: none;
+  border-color: var(--m-accent);
+}
+
+.mhub-sheet-note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--m-muted);
+}
+
+.mhub-sheet-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.mhub-sheet-actions .m-btn {
+  flex: 1;
+}

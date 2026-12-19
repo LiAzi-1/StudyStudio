@@ -48,10 +48,28 @@ module.exports = defineConfig({
   build: {
     outDir: path.resolve(__dirname, "dist"),
     emptyOutDir: true,
+    // 单个 chunk 超过 500kb 会阻塞首屏解析；显式按依赖拆包，便于并行加载与长缓存
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
       input: {
         main: path.resolve(__dirname, "src/renderer/index.html"),
         mobile: path.resolve(__dirname, "src/renderer/mobile.html")
+      },
+      output: {
+        // 把体积大、更新频率低的第三方库拆成独立 vendor chunk：
+        // 1) 首屏可并行下载；2) 业务代码改动不会让第三方库缓存失效
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          const p = id.replace(/\\/g, "/");
+          if (p.includes("/react-dom/") || p.includes("/react/") || p.includes("/scheduler/"))
+            return "vendor-react";
+          if (p.includes("/katex/")) return "vendor-katex";
+          if (p.includes("/mathjs/") || p.includes("/mafs/")) return "vendor-math";
+          if (p.includes("/@xyflow/")) return "vendor-flow";
+          if (p.includes("/pdfjs-dist/")) return "vendor-pdf";
+          if (p.includes("/@anthropic-ai/") || p.includes("/openai/")) return "vendor-ai";
+          return "vendor";
+        }
       }
     }
   },

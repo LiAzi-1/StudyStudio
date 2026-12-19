@@ -231,6 +231,8 @@
 .eh-item-actions {
   display: flex;
   gap: 8px;
+  row-gap: 8px;
+  flex-wrap: wrap;
   margin-top: 8px;
 }
 
@@ -254,5 +256,7 @@
 .eh-crash-actions {
   display: flex;
   gap: 8px;
+  row-gap: 8px;
+  flex-wrap: wrap;
   margin-top: 12px;
 }

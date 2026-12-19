@@ -115,6 +115,6 @@ test('REQ-CALC-012 长线路缺少电纳时回退并告警，非法长度报错'
 });
 
 test('REQ-DFX-022 计算算法版本常量已集中导出', () => {
-  assert.equal(ANALYSIS_VERSION, 2);
+  assert.equal(ANALYSIS_VERSION, 3);
   assert.equal(t.TRANSFORM_VERSION, 2);
 });

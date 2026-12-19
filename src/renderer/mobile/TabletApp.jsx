@@ -36,7 +36,7 @@ const RAIL_OF = {
   today: 'today',
 };
 
-// 顶部 tab 高亮映射：与桌面「今日/学习中心/题库练习/AI出卷/我的成长」一致，rail 页清空
+// 顶部 tab 高亮映射：与桌面「今日/学习中心/题库练习/AI出题/我的成长」一致，rail 页清空
 const TAB_OF = {
   today: 'today',
   home: 'learn',

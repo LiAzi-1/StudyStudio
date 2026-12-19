@@ -8,35 +8,8 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
 const electronPath = require('electron');
-const files = [
-  'test/databaseBackup.test.js',
-  'test/practiceRecords.test.js',
-  'test/migrations.test.js',
-  'test/notes.test.js',
-  'test/sync.test.js',
-  'test/englishPhraseDb.test.js',
-  'test/englishPracticeService.db.test.js',
-  'test/englishCardTemplate.db.test.js',
-  'test/englishRatingNote.db.test.js',
-  'test/englishPracticeTree.db.test.js',
-  'test/englishPaperMigration.db.test.js',
-  'test/englishPaperP2.db.test.js',
-  'test/englishPaperSentence.db.test.js',
-  'test/englishPaperExamples.db.test.js',
-  'test/englishPaperReading.db.test.js',
-  'test/englishPaperMarkKindFix.db.test.js',
-  'test/englishQuizSchema.db.test.js',
-  'test/englishQuizSession.db.test.js',
-  'test/englishQuizPool.db.test.js',
-  'test/englishWordBank.db.test.js',
-  'test/englishCardBrowse.db.test.js',
-  'test/englishCardEdit.db.test.js',
-  'test/englishAiImportCommit.db.test.js',
-  'test/englishPaperAnswer.db.test.js',
-  'test/englishPaperMarkDelete.db.test.js',
-  'test/englishWritingMarks.db.test.js',
-  'test/englishWritingTemplateImport.db.test.js',
-].map((file) => path.resolve(__dirname, '..', file));
+const manifest = require('./test-manifest.js');
+const files = manifest.dbTests.map((file) => path.resolve(__dirname, '..', 'test', file));
 
 const result = spawnSync(electronPath, ['--test', '--test-concurrency=1', ...files], {
   stdio: 'inherit',

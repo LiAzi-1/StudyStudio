@@ -59,10 +59,12 @@ test('自动修正：唯一高频候选；专有名词不自动', () => {
   assert.ok(proper.suggestions.length >= 1);
 });
 
-test('词组与长难句：词组给释义，长难句不纠错', () => {
+test('词组与长难句：未收录词组不再拼单词伪释义，长难句不纠错', () => {
   const phrase = dict.validate('take care');
   assert.equal(phrase.kind, 'phrase');
-  assert.ok(phrase.gloss?.translation.includes('拿') || phrase.gloss?.translation.includes('关心'));
+  // 未收录为整条词条的多词短语，不再把 take/care 的单词释义拼成「take: 拿…」这种伪翻译；
+  // 真正的短语释义由在线词典按整条查询获得，本地查不到就先留空。
+  assert.equal(phrase.gloss, null);
   const sentence = dict.validate('It is irrefutable that employees know the difference between right and wrong.');
   assert.equal(sentence.kind, 'sentence');
   assert.equal(sentence.autoCorrect, false);

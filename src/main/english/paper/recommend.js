@@ -138,7 +138,9 @@ function listByFocus(focusKey, focusText = '') {
 }
 
 function list({ focusKey: key = '', cardId = '' } = {}) {
-  let focusKey = String(key || '');
+  // 统一规范化：调用方可能传原始 focus_en（含大写/占位符），务必归一化后再查，
+  // 否则与入库时用 makeFocusKey 生成的 focus_key 对不上，跨词库数据就接不上。
+  let focusKey = makeFocusKey(String(key || ''));
   let focus = '';
   if (cardId) {
     const card = db().prepare('SELECT focus_en FROM translation_cards WHERE id = ?').get(String(cardId));

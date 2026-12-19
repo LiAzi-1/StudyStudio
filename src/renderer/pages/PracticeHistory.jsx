@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
 
+import Empty from "../components/ui/Empty.jsx";
+import Button from "../components/ui/Button.jsx";
+
 const categoryNames = {
   yanyu: '言语理解',
   shuliang: '数量关系',
@@ -119,7 +122,7 @@ export default function PracticeHistory({ onBack, onOpenRecord }) {
       <div className="history-page">
         <div className="loading-state" style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
           <span style={{ color: 'var(--danger)' }}>练习历史加载失败：{loadError}</span>
-          <button type="button" onClick={loadRecords} style={{ padding: '6px 14px', borderRadius: 6, border: '1px solid var(--accent)', background: 'transparent', color: 'var(--accent)', cursor: 'pointer' }}>重试</button>
+          <Button variant="outline" size="sm" onClick={loadRecords}>重试</Button>
         </div>
       </div>
     );
@@ -140,14 +143,14 @@ export default function PracticeHistory({ onBack, onOpenRecord }) {
       {loadError && records.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', marginBottom: 12, borderRadius: 8, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 12 }}>
           <span>本次刷新失败（{loadError}），当前显示上次成功加载的记录。</span>
-          <button type="button" onClick={loadRecords} style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--warning)', background: 'transparent', color: 'var(--warning)', cursor: 'pointer' }}>重试</button>
+          <Button variant="warning-outline" size="sm" onClick={loadRecords}>重试</Button>
         </div>
       )}
 
       {badRecords.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', marginBottom: 12, borderRadius: 8, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 12 }}>
           <span>{badRecords.length} 条记录数据异常（答题明细无法解析），可修复后继续查看。</span>
-          <button type="button" onClick={handleRepair} disabled={repairing} style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--warning)', background: 'transparent', color: 'var(--warning)', cursor: repairing ? 'wait' : 'pointer', opacity: repairing ? 0.7 : 1 }}>{repairing ? '修复中…' : '修复数据'}</button>
+          <Button variant="warning-outline" size="sm" onClick={handleRepair} disabled={repairing}>{repairing ? '修复中…' : '修复数据'}</Button>
         </div>
       )}
 
@@ -209,13 +212,10 @@ export default function PracticeHistory({ onBack, onOpenRecord }) {
 
       <div className="history-list">
         {filtered.length === 0 ? (
-          <div className="empty-history">
-            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" strokeWidth="1.5">
-              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
-            </svg>
-            <p>暂无练习记录</p>
-            <span>开始练习后，记录将显示在这里</span>
-          </div>
+          <Empty
+            title="暂无练习记录"
+            description="开始练习后，记录将显示在这里"
+          />
         ) : (
           filtered.map((record, idx) => {
             const status = String(record.status || '').toLowerCase();

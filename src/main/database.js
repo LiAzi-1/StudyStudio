@@ -256,6 +256,8 @@ function ensurePracticeRecordsMetaColumn() {
   }
   // 历史列表按开始时间倒序分页，走索引避免全表排序
   db.exec('CREATE INDEX IF NOT EXISTS idx_practice_records_start_time ON practice_records(start_time DESC)');
+  // 按试卷维度查询/统计练习记录时避免全表扫描
+  db.exec('CREATE INDEX IF NOT EXISTS idx_practice_records_paper_id ON practice_records(paper_id)');
 }
 
 function ensureWrongQuestionsSchema() {
@@ -324,6 +326,8 @@ function ensureWrongQuestionsSchema() {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_wrong_questions_question_id ON wrong_questions(question_id);
     CREATE INDEX IF NOT EXISTS idx_wrong_questions_next_review_at ON wrong_questions(next_review_at);
+    CREATE INDEX IF NOT EXISTS idx_wrong_questions_paper ON wrong_questions(paper_id);
+    CREATE INDEX IF NOT EXISTS idx_wrong_questions_category ON wrong_questions(q_category);
   `);
 
   db.prepare(`
@@ -369,6 +373,7 @@ function ensureQuestionsSchema() {
     CREATE INDEX IF NOT EXISTS idx_questions_paper_id ON questions(paper_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_paper_order_unique ON questions(paper_id, order_num);
     CREATE INDEX IF NOT EXISTS idx_questions_material_group ON questions(material_group_id);
+    CREATE INDEX IF NOT EXISTS idx_questions_category ON questions(category, sub_category);
   `);
 }
 
@@ -387,6 +392,12 @@ function ensureAiChatSchema() {
     const names = new Set(messageColumns.map((column) => column.name));
     if (!names.has('meta')) db.prepare('ALTER TABLE ai_chat_messages ADD COLUMN meta TEXT').run();
   }
+
+  // 会话消息按 created_at 取最近若干条、分析缓存按 updated_at 淘汰，补索引避免全表扫描
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_session ON ai_chat_messages(session_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_qac_updated_at ON question_analysis_cache(updated_at);
+  `);
 }
 
 /**
@@ -730,21 +741,21 @@ function initDatabase(dbPathOverride, options = {}) {
 // 获取所有试卷
 function getPapers() {
   // 顺带算出每份试卷「既没有文字答案、也没有图片答案」的题数，题库列表直接标出来
+  // 用 LEFT JOIN + GROUP BY 聚合一次算完，替代原来的两次相关子查询
   const rows = db.prepare(`
     SELECT p.*,
-           (
-             SELECT COUNT(*)
-             FROM questions q
-             WHERE q.paper_id = p.id
-           ) AS actual_question_count,
-           (
-             SELECT COUNT(*)
-             FROM questions q
-             WHERE q.paper_id = p.id
-               AND TRIM(COALESCE(q.answer, '')) = ''
-               AND COALESCE(NULLIF(TRIM(q.answer_images), ''), '[]') IN ('[]', 'null')
-           ) AS missing_answer_count
+           COUNT(q.id) AS actual_question_count,
+           COALESCE(SUM(
+             CASE
+               WHEN q.id IS NOT NULL
+                 AND TRIM(COALESCE(q.answer, '')) = ''
+                 AND COALESCE(NULLIF(TRIM(q.answer_images), ''), '[]') IN ('[]', 'null')
+               THEN 1 ELSE 0
+             END
+           ), 0) AS missing_answer_count
     FROM papers p
+    LEFT JOIN questions q ON q.paper_id = p.id
+    GROUP BY p.id
     ORDER BY p.year DESC, p.created_at DESC
   `).all();
   return normalizePaperRecords(rows);
@@ -794,6 +805,7 @@ function syncDailyPracticeFromRecord(record = {}) {
 }
 
 function savePracticeRecord(record) {
+  invalidateCategoryStatsCache();
   const meta = normalizePracticeMeta(record.meta);
   // 只在本次由「未完成」跨到「已完成」时回写待办，避免答题中途的自动保存重复计数
   const previous = db.prepare('SELECT status, created_at FROM practice_records WHERE id = ?').get(record.id);
@@ -909,14 +921,17 @@ function hydratePracticeRecordRow(row, badRecords) {
   return { ...row, answers, meta: normalizePracticeMeta(row.meta) };
 }
 
-// 获取练习记录（兼容无参调用：仍返回数组）
-function getPracticeRecords() {
+// 获取练习记录（兼容无参调用：仍返回数组）；无参时默认只取最近 500 条，避免全表加载并解析 JSON
+function getPracticeRecords(options = {}) {
+  const requested = Number(options.limit);
+  const limit = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 500;
   const rows = db.prepare(`
     SELECT pr.*, p.title as paper_title
     FROM practice_records pr
     LEFT JOIN papers p ON pr.paper_id = p.id
     ORDER BY pr.start_time DESC, pr.id DESC
-  `).all();
+    LIMIT ?
+  `).all(limit);
   return rows.map((row) => hydratePracticeRecordRow(row));
 }
 
@@ -946,27 +961,30 @@ function repairPracticeRecords({ ids } = {}) {
   const update = db.prepare('UPDATE practice_records SET answers = ?, meta = ? WHERE id = ?');
   let repaired = 0;
   const failed = [];
-  rows.forEach((row) => {
-    if (!row.answers && !row.meta) return;
-    let broken = false;
-    try {
-      if (row.answers) JSON.parse(row.answers);
-    } catch {
-      broken = true;
-    }
-    if (!broken) return;
-    let meta = normalizePracticeMeta(row.meta) || {};
-    if (meta && typeof meta === 'object') {
-      delete meta.parseWarning;
-      meta = Object.keys(meta).length ? meta : null;
-    }
-    try {
-      update.run('{}', meta ? JSON.stringify(meta) : null, row.id);
-      repaired += 1;
-    } catch (error) {
-      failed.push({ id: row.id, reason: String(error?.message || error) });
-    }
-  });
+  // 批量修复放进单个事务，避免逐条自动提交带来的开销
+  db.transaction(() => {
+    rows.forEach((row) => {
+      if (!row.answers && !row.meta) return;
+      let broken = false;
+      try {
+        if (row.answers) JSON.parse(row.answers);
+      } catch {
+        broken = true;
+      }
+      if (!broken) return;
+      let meta = normalizePracticeMeta(row.meta) || {};
+      if (meta && typeof meta === 'object') {
+        delete meta.parseWarning;
+        meta = Object.keys(meta).length ? meta : null;
+      }
+      try {
+        update.run('{}', meta ? JSON.stringify(meta) : null, row.id);
+        repaired += 1;
+      } catch (error) {
+        failed.push({ id: row.id, reason: String(error?.message || error) });
+      }
+    });
+  })();
   return { repaired, failed };
 }
 
@@ -1188,6 +1206,20 @@ function saveCustomWrongQuestion(input = {}) {
   if (!type) throw new Error('请选择题型');
 
   const now = toSQLiteDateTime();
+  // 字段存在性协议：编辑已有错题时，未显式传入的富文本/知识模块沿用库中原值，
+  // 避免编辑器只传 category 时把 q_sub_category / q_content_html / q_analysis_html 清空。
+  const existingRow = existingId
+    ? db.prepare('SELECT q_sub_category, q_content_html, q_analysis_html FROM wrong_questions WHERE id = ?').get(existingId)
+    : null;
+  const nextSubCategory = (input.subCategory === undefined && existingRow)
+    ? (existingRow.q_sub_category || '')
+    : String(input.subCategory || '').slice(0, 80);
+  const nextContentHtml = (input.contentHtml === undefined && existingRow)
+    ? (existingRow.q_content_html || '')
+    : String(input.contentHtml || '').slice(0, 200000);
+  const nextAnalysisHtml = (input.analysisHtml === undefined && existingRow)
+    ? (existingRow.q_analysis_html || '')
+    : String(input.analysisHtml || '').slice(0, 200000);
   db.prepare(`
     INSERT INTO wrong_questions (
       id, question_id, paper_id, user_answer, correct_answer,
@@ -1224,12 +1256,12 @@ function saveCustomWrongQuestion(input = {}) {
     input.sourceLabel ? String(input.sourceLabel).slice(0, 120) : null,
     type,
     content,
-    String(input.contentHtml || '').slice(0, 200000),
+    nextContentHtml,
     JSON.stringify(normalizeWrongOptions(input.options)),
     String(input.analysis || '').slice(0, 200000),
-    String(input.analysisHtml || '').slice(0, 200000),
+    nextAnalysisHtml,
     String(input.category || '').slice(0, 40),
-    String(input.subCategory || '').slice(0, 80),
+    nextSubCategory,
     input.answer ? String(input.answer) : null,
     JSON.stringify(images),
     input.reason ? String(input.reason).slice(0, 240) : null,
@@ -1390,8 +1422,10 @@ function getWrongQuestions(options = {}) {
   }
 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const limitSql = Number.isFinite(limit) && limit > 0 ? ' LIMIT ?' : '';
-  if (limitSql) params.push(Math.floor(limit));
+  // 无显式 limit 时给默认上限，避免一次性把整库错题（含每行 JSON 解析）跨 IPC 全量返回
+  const effectiveLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 500;
+  const limitSql = ' LIMIT ?';
+  params.push(effectiveLimit);
 
   return db.prepare(`
     SELECT wq.*, p.title AS paper_title, p.subject_id AS paper_subject_id
@@ -1556,7 +1590,25 @@ const CATEGORY_JOINS_SQL = `
   LEFT JOIN subjects s ON s.id = p.subject_id
 `;
 
+// 仪表盘一次加载会多次调用 getCategoryStats（概览 + 每日一练科目）。
+// 用短 TTL 合并同一次加载内的重复计算，避免反复跑耗时的 JSON 聚合；
+// 写操作会通过 invalidateCategoryStatsCache() 主动失效，保证数据及时刷新。
+let __categoryStatsCache = { at: 0, data: null };
+const __CATEGORY_STATS_CACHE_TTL = 1500;
+// 知识图谱聚合结果缓存：图谱是用户主动打开的浮层，短 TTL 合并短时间内重复打开的重算
+let __knowledgeGraphCache = { at: 0, data: null };
+const __KNOWLEDGE_GRAPH_CACHE_TTL = 4000;
+
+function invalidateCategoryStatsCache() {
+  __categoryStatsCache = { at: 0, data: null };
+  __knowledgeGraphCache = { at: 0, data: null };
+}
+
 function getCategoryStats() {
+  const nowTs = Date.now();
+  if (__categoryStatsCache.data && nowTs - __categoryStatsCache.at < __CATEGORY_STATS_CACHE_TTL) {
+    return __categoryStatsCache.data;
+  }
   const stats = db.prepare(`
     SELECT ${EFFECTIVE_CATEGORY_SQL} AS category, COUNT(*) as total
     FROM questions q
@@ -1568,21 +1620,26 @@ function getCategoryStats() {
   // 已做题数：完成练习里「应用内作答过的题」∪「本场练习覆盖过的题（meta.questionIds）」。
   // 填空/主观题通常在纸上作答，answers 里不会有记录，只看 answers 会让进度永远是 0；
   // 结果页手动判分也只回写 correct_count，不会补 answers，所以这里必须把 meta 里的题目清单也算上。
+  // 已做题数：先用 CTE 把「answers 里作答过的题」∪「meta.questionIds 覆盖的题」聚成去重集合，
+  // 再 JOIN 回题目表按科目聚合。相比 q.id IN (子查询)，JOIN 只连接命中的题，
+  // 不再对全量题目逐行做 IN 判定，历史练习很多时更省。
   const doneStats = db.prepare(`
-    SELECT ${EFFECTIVE_CATEGORY_SQL} AS category, COUNT(DISTINCT q.id) as done
-    FROM questions q
-    ${CATEGORY_JOINS_SQL}
-    WHERE q.category IS NOT NULL AND q.id IN (
-      SELECT ak.key
+    WITH done_ids(qid) AS (
+      SELECT ak.key AS qid
       FROM practice_records pr
       JOIN json_each(pr.answers) ak
       WHERE pr.status = 'completed' AND pr.answers IS NOT NULL
       UNION
-      SELECT qid.value
+      SELECT qid.value AS qid
       FROM practice_records pr
       JOIN json_each(CASE WHEN json_valid(pr.meta) THEN json_extract(pr.meta, '$.questionIds') END) qid
       WHERE pr.status = 'completed' AND pr.meta IS NOT NULL
     )
+    SELECT ${EFFECTIVE_CATEGORY_SQL} AS category, COUNT(DISTINCT q.id) as done
+    FROM questions q
+    ${CATEGORY_JOINS_SQL}
+    JOIN done_ids d ON d.qid = q.id
+    WHERE q.category IS NOT NULL AND TRIM(q.category) != ''
     GROUP BY 1
   `).all();
 
@@ -1642,7 +1699,7 @@ function getCategoryStats() {
     ...(statsByCategory.get(base.category) || {}),
   }));
 
-  return normalizedStats.map(s => {
+  const result = normalizedStats.map(s => {
     const graded = gradedMap[s.category] || { correct: 0, graded: 0 };
     const accuracyPct = graded.graded > 0
       ? Math.round((graded.correct / graded.graded) * 100)
@@ -1672,6 +1729,8 @@ function getCategoryStats() {
     }
     return base;
   });
+  __categoryStatsCache = { at: Date.now(), data: result };
+  return result;
 }
 
 /**
@@ -1682,14 +1741,58 @@ function getCategoryStats() {
  * 点高等数学看章节），节点数量天然可控。
  */
 function getKnowledgeGraph() {
-  const rows = db.prepare(`
+  const nowTs = Date.now();
+  if (__knowledgeGraphCache.data && nowTs - __knowledgeGraphCache.at < __KNOWLEDGE_GRAPH_CACHE_TTL) {
+    return __knowledgeGraphCache.data;
+  }
+  // SQL 预聚合：在数据库里按维度分组计数，避免把所有题目逐行读进主线程再在 JS 里累加。
+  // 与旧逻辑等价的过滤条件（模块为空/general、自建科目下的旧 key 模块、缺失章节）全部下推到 SQL。
+  const customModuleKeys = Object.keys(MODULE_LABELS || {});
+  const fallbackPlaceholders = FALLBACK_CHAPTERS.map(() => '?').join(', ');
+  const customPlaceholders = customModuleKeys.map(() => '?').join(', ');
+  const customExcludeSql = customModuleKeys.length
+    ? `AND NOT ( s.id IS NOT NULL AND (s.category_key IS NULL OR TRIM(s.category_key) = '') AND TRIM(q.sub_category) IN (${customPlaceholders}) )`
+    : '';
+  const validWhere = `
+    q.category IS NOT NULL AND TRIM(q.category) != ''
+    AND TRIM(COALESCE(q.sub_category, '')) NOT IN ('', 'general')
+    AND TRIM(COALESCE(q.chapter, '')) != ''
+    AND TRIM(COALESCE(q.chapter, '')) NOT IN (${fallbackPlaceholders})
+    ${customExcludeSql}
+  `;
+  const baseParams = [...FALLBACK_CHAPTERS, ...customModuleKeys];
+
+  // 维度计数（科目 / 模块 / 章节）：每行是一个 (科目,模块,章节) 组合的题量
+  const dimRows = db.prepare(`
     SELECT ${EFFECTIVE_CATEGORY_SQL} AS subject_key,
-           q.sub_category, q.chapter, q.tags,
-           s.name AS subject_name
+           q.sub_category AS module_key,
+           q.chapter AS chapter_key,
+           s.name AS subject_name,
+           COUNT(*) AS cnt
     FROM questions q
     ${CATEGORY_JOINS_SQL}
-    WHERE q.category IS NOT NULL AND TRIM(q.category) != ''
-  `).all();
+    WHERE ${validWhere}
+    GROUP BY 1, 2, 3
+  `).all(...baseParams);
+
+  // 知识点计数：把 tags 转成 JSON 数组取前 3 个标签（对齐旧逻辑的 slice(0,3)），按标签聚合
+  const pointRows = db.prepare(`
+    SELECT ${EFFECTIVE_CATEGORY_SQL} AS subject_key,
+           q.sub_category AS module_key,
+           q.chapter AS chapter_key,
+           TRIM(je.value) AS point_label,
+           COUNT(*) AS cnt
+    FROM questions q
+    ${CATEGORY_JOINS_SQL}
+    JOIN json_each(
+      CASE WHEN TRIM(COALESCE(q.tags, '')) = '' THEN '[]'
+           ELSE '["' || REPLACE(REPLACE(q.tags, '"', ''), ',', '","') || '"]' END
+    ) je
+    WHERE ${validWhere}
+      AND je.key < 3
+      AND TRIM(je.value) != ''
+    GROUP BY 1, 2, 3, 4
+  `).all(...baseParams);
 
   const categoryNames = { math: '数学', english: '英语', politics: '政治', major: '专业课' };
   const subjectOrder = ['math', 'english', 'politics', 'major'];
@@ -1702,23 +1805,16 @@ function getKnowledgeGraph() {
     return parent.children.get(id);
   };
 
-  rows.forEach((row) => {
-    // 自建科目的题历史兜底成 major，这里按有效分类拆成独立科目，避免混进「专业课」
-    const category = String(row.subject_key || 'major');
+  // 依据 (subject_key, module, chapter) 取得/创建三级节点
+  const ensureNodes = (subjectKey, moduleKey, chapterLabel, subjectName) => {
+    const category = String(subjectKey || 'major');
     const subjectId = category.startsWith('subject:') ? category : `subject:${category}`;
     const isCustomSubject = category.startsWith('subject:');
-    const moduleKey = String(row.sub_category || '').trim();
-    const chapterLabel = String(row.chapter || '').trim();
-    // 图谱只展示已归类的分类主线：没有子类别 / 章节，或还是旧 key 的题不挂兜底节点
-    if (!moduleKey || moduleKey === 'general') return;
-    if (isCustomSubject && MODULE_LABELS[moduleKey]) return;
-    if (isMissingChapter(chapterLabel)) return;
-
     if (!subjects.has(subjectId)) {
       subjects.set(subjectId, {
         id: subjectId,
         label: category.startsWith('subject:')
-          ? (String(row.subject_name || '').trim() || '未命名科目')
+          ? (String(subjectName || '').trim() || '未命名科目')
           : (categoryNames[category] || category),
         type: 'subject',
         count: 0,
@@ -1727,23 +1823,32 @@ function getKnowledgeGraph() {
       });
     }
     const subject = subjects.get(subjectId);
-    subject.count += 1;
-
     // 自建科目只认教材清单里的中文子类别；预置四科用共享大纲的模块名
     const moduleLabel = isCustomSubject ? moduleKey : (MODULE_LABELS[moduleKey] || moduleKey);
     const moduleNode = ensureChild(subject, `module:${category}:${moduleKey}`, moduleLabel, 'module', { category, subCategory: moduleKey });
-    moduleNode.count += 1;
-
     const chapterNode = ensureChild(moduleNode, `${moduleNode.id}:chapter:${chapterLabel}`, chapterLabel, 'chapter', { category, subCategory: moduleKey, chapter: chapterLabel });
-    chapterNode.count += 1;
+    return { subject, moduleNode, chapterNode, category, moduleKey };
+  };
 
-    // 没有知识点的题不补「未标注知识点」节点，让章节直接成为叶子节点，
-    // 这样图上能一眼看出哪些章节还没跑过分类
-    const points = String(row.tags || '').split(',').map((tag) => tag.trim()).filter(Boolean).slice(0, 3);
-    points.forEach((label) => {
-      const pointNode = ensureChild(chapterNode, `${chapterNode.id}:point:${label}`, label, 'point', { category, subCategory: moduleKey, chapter: chapterLabel, point: label });
-      pointNode.count += 1;
-    });
+  dimRows.forEach((row) => {
+    const moduleKey = String(row.module_key || '').trim();
+    const chapterLabel = String(row.chapter_key || '').trim();
+    const cnt = Number(row.cnt) || 0;
+    const { subject, moduleNode, chapterNode } = ensureNodes(row.subject_key, moduleKey, chapterLabel, row.subject_name);
+    subject.count += cnt;
+    moduleNode.count += cnt;
+    chapterNode.count += cnt;
+  });
+
+  pointRows.forEach((row) => {
+    const moduleKey = String(row.module_key || '').trim();
+    const chapterLabel = String(row.chapter_key || '').trim();
+    const label = String(row.point_label || '').trim();
+    const cnt = Number(row.cnt) || 0;
+    if (!label || cnt <= 0) return;
+    const { chapterNode, category } = ensureNodes(row.subject_key, moduleKey, chapterLabel);
+    const pointNode = ensureChild(chapterNode, `${chapterNode.id}:point:${label}`, label, 'point', { category, subCategory: moduleKey, chapter: chapterLabel, point: label });
+    pointNode.count += cnt;
   });
 
   const sortNodes = (nodes, depth) => nodes
@@ -1773,7 +1878,9 @@ function getKnowledgeGraph() {
       return String(left.label).localeCompare(String(right.label), 'zh-Hans-CN');
     });
 
-  return { configured: true, tree: sortNodes(Array.from(subjects.values()), 0) };
+  const result = { configured: true, tree: sortNodes(Array.from(subjects.values()), 0) };
+  __knowledgeGraphCache = { at: Date.now(), data: result };
+  return result;
 }
 
 /**
@@ -1871,11 +1978,15 @@ function getQuestionsByKnowledge(options = {}) {
   }
 
   const limit = Math.min(300, Math.max(1, Number(options.limit) || 120));
+  // 下推一个有界候选窗口到 SQL，避免整科目题目（含大正文字段）全量读入内存；
+  // 随后再做知识点精确匹配与「可练题」过滤
+  const candidate = Math.min(3000, Math.max(limit * 8, 300));
   let rows = db.prepare(`
     SELECT ${customId ? 'q.*' : '*'} FROM questions${customId ? ' q JOIN papers p ON q.paper_id = p.id' : ''}
     WHERE ${where.join(' AND ')}
     ORDER BY ${column('paper_id')}, ${column('order_num')}
-  `).all(...params);
+    LIMIT ?
+  `).all(...params, candidate);
 
   if (point) {
     rows = rows.filter((row) => String(row.tags || '')
@@ -1898,6 +2009,7 @@ function getQuestionsByKnowledge(options = {}) {
  * requireChapter 为 true 时章节对不上目录的题直接跳过，保持原样不写库。
  */
 function applyQuestionClassifications(updates = [], options = {}) {
+  invalidateCategoryStatsCache();
   const list = Array.isArray(updates) ? updates : [];
   if (!list.length) return { changed: 0 };
   const stmt = db.prepare(`
@@ -2152,6 +2264,7 @@ function getPracticeStats() {
  * 兼容历史上 category 为空、但题目挂在某个自建科目下的练习记录。
  */
 function resetStudyProgress(category = '') {
+  invalidateCategoryStatsCache();
   const target = String(category || '').trim();
   const resetAll = !target || target.toLowerCase() === 'all';
 
@@ -2306,6 +2419,7 @@ function normalizeSavedPaperType(type, fallback = 'imported') {
 }
 
 function savePaperBundle(paperData = {}, questions = [], fallbackType = 'imported') {
+  invalidateCategoryStatsCache();
   const normalizedQuestions = formatQuestionsForWrite(questions);
   if (!normalizedQuestions.length) throw new Error('没有可保存的有效题目');
 
@@ -2879,6 +2993,7 @@ function getImportedPapers() {
     SELECT * FROM papers
     WHERE type = 'imported'
     ORDER BY created_at DESC
+    LIMIT 500
   `).all());
 }
 
@@ -2887,6 +3002,7 @@ function getSavedAIPapers() {
     SELECT * FROM papers
     WHERE type IN ('ai_exam', 'ai_practice')
     ORDER BY created_at DESC
+    LIMIT 500
   `).all());
 }
 
@@ -3113,20 +3229,25 @@ function getQuestionsByCategory(category, subCategory, limit, shuffle) {
     params.push(subCategory);
   }
 
-  sql += ` ORDER BY ${customId ? 'q.' : ''}paper_id, ${customId ? 'q.' : ''}order_num`;
+  const max = Number(limit);
+  const hasLimit = Number.isFinite(max) && max > 0;
+  // 打乱时用 RANDOM() 直接随机排序取前 N 条；否则保持原有顺序
+  if (shuffle) {
+    sql += ` ORDER BY RANDOM()`;
+  } else {
+    sql += ` ORDER BY ${customId ? 'q.' : ''}paper_id, ${customId ? 'q.' : ''}order_num`;
+  }
+  // 先取一个放大的有界候选集，再做「可练题」过滤并截断到 limit：
+  // 既把 LIMIT 下推到 SQL（避免整表读入内存），又保证过滤后仍能凑满 limit 道可练题
+  if (hasLimit) {
+    sql += ` LIMIT ?`;
+    params.push(Math.max(Math.floor(max) * 8, 200));
+  }
 
   const rows = db.prepare(sql).all(...params)
     .map(mapQuestionRow)
     .filter((row) => row.practiceable);
-
-  let result = rows;
-  if (shuffle) {
-    result = [...rows].sort(() => Math.random() - 0.5);
-  }
-  if (limit && limit > 0) {
-    result = result.slice(0, limit);
-  }
-  return result;
+  return hasLimit ? rows.slice(0, Math.floor(max)) : rows;
 }
 
 /* ------------------------------------------------------------ 每日一练 */
@@ -3246,6 +3367,7 @@ function ensureDailyPractice(input = {}) {
 
 /** 完成每日一练：只记录结果，作答明细仍在 practice_records 里 */
 function completeDailyPractice(input = {}) {
+  invalidateCategoryStatsCache();
   const date = toLocalDateStr(new Date());
   const correct = Math.max(0, Number(input.correctCount) || 0);
   const total = Math.max(0, Number(input.totalCount) || 0);
@@ -3275,8 +3397,14 @@ function getCategoryMaterialStats(category = 'ziliao') {
 
 // 获取过去 N 天每日练习量（用于首页动态折线图）
 function getDailyStats(days = 7) {
-  const stmt = db.prepare(`
+  const total = Math.max(1, Math.floor(Number(days) || 7));
+  const windowStart = getLocalDayBounds(-(total - 1)).start;
+  const windowEnd = getLocalDayBounds(0).end;
+
+  // 单条 GROUP BY 按本地日期聚合整个窗口，避免逐天各查一次
+  const rows = db.prepare(`
     SELECT
+      DATE(start_time, 'localtime') as date,
       COUNT(*) as sessions,
       COALESCE(SUM(total_count), 0) as total,
       COALESCE(SUM(correct_count), 0) as correct,
@@ -3285,12 +3413,14 @@ function getDailyStats(days = 7) {
     WHERE status = 'completed'
       AND start_time >= ?
       AND start_time < ?
-  `);
+    GROUP BY DATE(start_time, 'localtime')
+  `).all(windowStart, windowEnd);
 
+  const byDate = new Map(rows.map((row) => [String(row.date), row]));
   const result = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const { start, end, dateStr } = getLocalDayBounds(-i);
-    const found = stmt.get(start, end);
+  for (let i = total - 1; i >= 0; i--) {
+    const { dateStr } = getLocalDayBounds(-i);
+    const found = byDate.get(dateStr);
     result.push({
       date: dateStr,
       sessions: found?.sessions || 0,
@@ -3308,6 +3438,7 @@ function getStreakDays() {
   const rows = db.prepare(`
     SELECT DISTINCT DATE(start_time, 'localtime') as date
     FROM practice_records
+    WHERE start_time >= datetime('now', '-400 days')
     ORDER BY date DESC
   `).all();
 
@@ -3966,16 +4097,15 @@ function addAIChatMessage(input = {}) {
     VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
   `).run(id, sessionId, role, content, meta);
 
+  // 增量维护消息计数：避免每条插入都跑一次 COUNT(*) 造成 O(n²)
   db.prepare(`
     UPDATE ai_chat_sessions
     SET
       updated_at = CURRENT_TIMESTAMP,
       last_message_at = CURRENT_TIMESTAMP,
-      message_count = (
-        SELECT COUNT(*) FROM ai_chat_messages WHERE session_id = ?
-      )
+      message_count = COALESCE(message_count, 0) + 1
     WHERE id = ?
-  `).run(sessionId, sessionId);
+  `).run(sessionId);
 
   // 科目会话同步落盘到 subjects/<id>/对话/
   // 批量导入时每条都重写整份文件是 O(n²)，调用方传 skipSubjectSync 后自己收尾同步一次
@@ -4371,6 +4501,7 @@ function legacyRow(table, row) {
  * 任何被跳过的记录都进入 skipped 报告，绝不静默丢数据。
  */
 function importAllData(payload = {}, options = {}) {
+  invalidateCategoryStatsCache();
   if (!payload || typeof payload !== 'object') throw new Error('备份文件不能为空');
   const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('备份文件缺少 data');
@@ -4779,6 +4910,7 @@ function importAllData(payload = {}, options = {}) {
 }
 
 function resetUserData(options = {}) {
+  invalidateCategoryStatsCache();
   const clearedAt = new Date().toISOString();
   const clearNotes = Boolean(options.clearNotes);
   const clearStudyPlan = Boolean(options.clearStudyPlan);
@@ -4859,6 +4991,7 @@ function resetUserData(options = {}) {
 }
 
 function clearAllData() {
+  invalidateCategoryStatsCache();
   db.transaction(() => {
     db.prepare('DELETE FROM import_staging').run();
     db.prepare('DELETE FROM wrong_questions').run();

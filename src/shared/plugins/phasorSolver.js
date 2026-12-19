@@ -569,20 +569,44 @@ function solveQualitative(ir, options = {}) {
   const steps = [
     {
       title: '取参考相量与电压方程',
-      detail: '并联大电网 → 端电压 $U$、频率 $f$ 不变。取 $\\dot{U} = U\\angle 0^\\circ$（$U$ 归一化为 1），按发电机惯例列电压方程。',
+      detail: '并联大电网 → 端电压 $U$、频率 $f$ 不变。取 $\\dot{U} = U\\angle 0^\\circ$（$U$ 归一化为 1）作为参考轴，按发电机惯例列电压方程。',
       formula: '$\\dot{E}_0 = \\dot{U} + j\\dot{I}X_s$',
       diagram: {
         kind: 'phasor',
         normalized: true,
         reference: { label: 'U̇', angle: 0 },
-        phasors: phasorSet(base, { suffix: '1', subscript: '₁' }).slice(0, 1),
+        phasors: basePhasors.slice(0, 1),
         guides: [],
       },
     },
     {
-      title: '按额定工况画出相量',
-      detail: '$\\dot{I}_1$ 滞后 $\\dot{U}$ 角 $\\varphi_1$；$j\\dot{I}_1X_s$ 由 $\\dot{U}$ 端点首尾相接画出，其端点为 $\\dot{E}_{01}$。$\\dot{E}_{01}$ 的横坐标由无功决定，纵坐标由有功决定。',
-      formula: '$E_{0x} = U + \\frac{QX_s}{U}$，$E_{0y} = \\frac{PX_s}{U}$',
+      title: '画出额定电流 İ₁',
+      detail: '$\\dot{I}_1$ 滞后 $\\dot{U}$ 一个功率因数角 $\\varphi_1$（图中按感性滞后画出），箭头长度表示电流大小。',
+      formula: '$\\dot{I}_1$ 落后 $\\dot{U}$ 角 $\\varphi_1 = \\arccos(\\cos\\varphi_1)$',
+      diagram: {
+        kind: 'phasor',
+        normalized: true,
+        reference: { label: 'U̇', angle: 0 },
+        phasors: basePhasors.slice(0, 2),
+        guides: [],
+      },
+    },
+    {
+      title: '首尾相接画电压降 jİ₁X_s',
+      detail: '把电枢反应压降 $j\\dot{I}_1X_s$ 从 $\\dot{U}$ 的端点（箭头尖端）首尾相接画出——它比 $\\dot{I}_1$ 超前 $90^\\circ$。这时得到一个开口折线。',
+      formula: '$j\\dot{I}_1X_s$：由 $\\dot{U}$ 端点起画，长度为 $I_1X_s$，超前 $\\dot{I}_1$ 90°',
+      diagram: {
+        kind: 'phasor',
+        normalized: true,
+        reference: { label: 'U̇', angle: 0 },
+        phasors: basePhasors.slice(0, 3),
+        guides: [],
+      },
+    },
+    {
+      title: '闭合三角形得到 Ė₀₁',
+      detail: '连接原点与 $j\\dot{I}_1X_s$ 的端点，即得空载电动势 $\\dot{E}_{01} = \\dot{U} + j\\dot{I}_1X_s$，三角形闭合。$\\dot{E}_{01}$ 与 $\\dot{U}$ 的夹角就是功角 $\\theta_1$。',
+      formula: '$\\dot{E}_{01} = \\dot{U} + j\\dot{I}_1X_s$，$E_{0x} = U + \\dfrac{QX_s}{U}$，$E_{0y} = \\dfrac{PX_s}{U}$',
       diagram: {
         kind: 'phasor',
         normalized: true,
@@ -609,7 +633,7 @@ function solveQualitative(ir, options = {}) {
     },
     {
       title: '在轨迹上取调节后的点并重画',
-      detail: '沿轨迹取调节后的 $\\dot{E}_{02}$，再由 $\\dot{E}_{02} = \\dot{U} + j\\dot{I}_2X_s$ 反推 $\\dot{I}_2$；虚线为调节前，实线为调节后。$\\theta$ 为 $\\dot{E}_0$ 与 $\\dot{U}$ 的夹角。',
+      detail: '沿轨迹取调节后的 $\\dot{E}_{02}$，再由 $\\dot{E}_{02} = \\dot{U} + j\\dot{I}_2X_s$ 反推 $\\dot{I}_2$；虚线（下标₁）为调节前，实线（下标₂）为调节后。$\\theta$ 为 $\\dot{E}_0$ 与 $\\dot{U}$ 的夹角。',
       formula: '$\\dot{E}_{02} = \\dot{U} + j\\dot{I}_2X_s$',
       diagram: {
         kind: 'phasor',
@@ -628,6 +652,12 @@ function solveQualitative(ir, options = {}) {
   ];
 
   const afterPhasors = phasorSet(target, after);
+  // 主图直接给出「调节前(虚) vs 调节后(实)」对比：题目要求“根据调节前后的相量图说明如何变化”，
+  // 所以把调节前的相量也放进主图（U 前后相同，去重只保留一个），避免只有分步图里才看得到“前”的状态。
+  const comparePhasors = [
+    ...phasorSet(base, { ...before, dashed: true }).filter((p) => !/^U/.test(p.label || '')),
+    ...afterPhasors,
+  ];
   return {
     ok: true,
     errors: [],
@@ -640,14 +670,14 @@ function solveQualitative(ir, options = {}) {
     direction,
     scenario: `${change}-${direction}-${hold}`,
     scenarioLabel: label,
-    notice: '定性题：图中数值为归一化示意值（U 基准 = 1），只表达相量之间的相对大小、相位和端点轨迹，不代表题目数值。',
+    notice: '定性题：实线为调节后（下标 ₂），虚线为调节前（下标 ₁）；图中数值为归一化示意值（U 基准 = 1），只表达相量之间的相对大小、相位和端点轨迹，不代表题目数值。',
     assumptions: [
       '隐极同步发电机、忽略定子电阻、并联无穷大电网（U、f 恒定）',
       '相量均为有效值，角度逆时针为正，U̇ 取 0° 参考',
       `示意图按额定点 E₀ = ${BASE.E0}（相对值）、θ = ${BASE.THETA0}° 等比缩放绘制`,
     ],
     steps,
-    phasors: afterPhasors,
+    phasors: comparePhasors,
     guides,
     reference: { label: 'U̇', angle: 0 },
     verified: false,

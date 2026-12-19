@@ -1,7 +1,6 @@
-@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=DM+Sans:wght@400;500;700&display=swap");
-
-/* 移动端统一主题令牌：色板 / 字体 / 圆角 / 间距，对齐桌面端深色教育应用。
-   默认深色（#1e1e24 底 + #4caf50 绿），浅色通过 data-theme="light" 切换，键 openexam_theme。 */
+/* 移动端基础主题令牌：色板 / 字体 / 圆角 / 间距（旧版教育风基线）。
+   实际外观由 paper-mobile-theme.css 统一覆写为「奶油纸 + 手绘」纸感主题；
+   本文件保留作为兜底与结构变量（圆角/间距/字号）。主题键 openexam_theme，默认浅色，data-theme="dark" 切深色。 */
 
 :root {
   /* 画布与表面 */
@@ -50,8 +49,8 @@
   --m-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 
   /* 字体 */
-  --m-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --m-display: "Poppins", var(--m-sans);
+  --m-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --m-display: var(--m-sans);
   --m-serif: var(--m-display);
   --m-mono: "SF Mono", "Cascadia Mono", Consolas, Monaco, monospace;
 

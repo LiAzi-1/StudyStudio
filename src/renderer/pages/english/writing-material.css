@@ -1,0 +1,64 @@
+/* ===== 资料阅读器：直接复用作文模块 WritingEssay 的卡片与跟打，这里只做外层容器 ===== */
+.wm-reader {
+  width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 14px 24px 48px;
+}
+
+.wm-topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.wm-back {
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
+  background: var(--surface-elevated, #ffffff);
+  color: var(--text, #1f2233);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wm-back:hover { color: var(--accent-strong, #2f9e6f); border-color: var(--accent-strong, #2f9e6f); }
+.wm-source { font-size: 12px; color: var(--muted, #8b93a7); }
+.wm-recitetip { font-size: 12px; color: var(--muted, #8b93a7); }
+
+/* 资料并入逐句精讲后，背诵价值提示行 */
+.wp-recite-tip {
+  margin: 0 0 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.wm-tip { font-size: 13px; color: var(--muted, #8b93a7); }
+
+/* 背诵价值：卡片右上角圆点（仅资料页显示，作文模块不受影响） */
+.wp-recite-cell { position: relative; display: block; }
+/* 包裹后原 .wp-sent + .wp-sent 分隔线失效，这里补回 */
+.wp-para-sents > .wp-recite-cell + .wp-recite-cell { border-top: 1px dashed var(--line); }
+.wp-recite-dot {
+  position: absolute;
+  top: 7px;
+  right: 10px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent-strong, #2f9e6f);
+  box-shadow: 0 0 0 3px rgba(47, 158, 111, 0.18);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 模板图谱里的「资料」卡片：与模板卡保持同一卡片风格，仅用文字标签区分 */
+.wp-card.wp-card-material {
+  border: 1px solid var(--line);
+  background: var(--wp-paper);
+}
+.wp-card.wp-card-material .wp-chip.is-material {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--line);
+}

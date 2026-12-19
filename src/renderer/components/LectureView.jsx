@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import AnalysisDiagram, { PhasorDiagramViewer } from './AnalysisDiagram.jsx';
 import AIMessageContent from './AIMessageContent.jsx';
 import { MathText, MathFormula } from './MathText.jsx';
@@ -168,11 +168,59 @@ function FigureBlock({ fig, onExport }) {
   );
 }
 
-function renderBlock(block, key, onExport) {
+/** 单个段落：hover 时在右侧浮现「追问这段 / 补图」，把这段原文交给上层去聊天里继续问 */
+function ParagraphRow({ text, onAskParagraph }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <div
+      style={{ position: 'relative' }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
+      <div style={{ fontSize: 15, lineHeight: 2.02 }}>
+        <AIMessageContent content={stripFigureAnchors(text)} />
+      </div>
+      {onAskParagraph ? (
+        <div
+          style={{
+            position: 'absolute', top: -4, right: 0, display: 'flex', gap: 6,
+            opacity: hover ? 1 : 0, transition: 'opacity 120ms', pointerEvents: hover ? 'auto' : 'none',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onAskParagraph(text, 'ask')}
+            style={{ padding: '3px 9px', fontSize: 11, fontWeight: 600, borderRadius: 999, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--text)', cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,.06)' }}
+          >追问这段</button>
+          <button
+            type="button"
+            onClick={() => onAskParagraph(text, 'figure')}
+            style={{ padding: '3px 9px', fontSize: 11, fontWeight: 600, borderRadius: 999, border: '1px solid var(--accent)', background: 'var(--accent-soft-bg, var(--surface))', color: 'var(--accent)', cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,.06)' }}
+          >补图</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 一段讲解：按空行切成小段，每段都能单独追问 / 补图 */
+function TextBlock({ value, onAskParagraph }) {
+  const paragraphs = String(value || '').split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
+  if (!paragraphs.length) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {paragraphs.map((part, index) => (
+        <ParagraphRow key={index} text={part} onAskParagraph={onAskParagraph} />
+      ))}
+    </div>
+  );
+}
+
+function renderBlock(block, key, onExport, onAskParagraph) {
   if (block.type === 'text') {
     return (
-      <div key={key} style={{ fontSize: 15, lineHeight: 2.02 }}>
-        <AIMessageContent content={stripFigureAnchors(block.value)} />
+      <div key={key}>
+        <TextBlock value={block.value} onAskParagraph={onAskParagraph} />
       </div>
     );
   }
@@ -198,7 +246,7 @@ function renderBlock(block, key, onExport) {
 }
 
 /** 单个小题（或单题）的正文：图 + 讲解，按锚点或步骤顺序排布 */
-function CaseSection({ data, onExportFigure }) {
+function CaseSection({ data, onExportFigure, onAskParagraph }) {
   const { ir, result, stepEntries, isPhasor, explanation, figPrefix } = data;
   const figures = useMemo(
     () => buildFigures(ir, result, stepEntries, isPhasor, figPrefix || ''),
@@ -214,7 +262,7 @@ function CaseSection({ data, onExportFigure }) {
       </div>
     );
   }
-  return <>{blocks.map((block, index) => renderBlock(block, index, onExportFigure))}</>;
+  return <>{blocks.map((block, index) => renderBlock(block, index, onExportFigure, onAskParagraph))}</>;
 }
 
 export default function LectureView({
@@ -234,6 +282,7 @@ export default function LectureView({
   onExportFigures,
   onZoomImage,
   onSaveNote,
+  onAskParagraph,
 }) {
   const multi = Array.isArray(cases) && cases.length > 1;
   // 统一成「小节」列表：多小题各一节，单题就一节。
@@ -373,7 +422,7 @@ export default function LectureView({
                   </div>
                 ) : null}
                 {section.result?.ok ? (
-                  <CaseSection data={section} onExportFigure={onExportFigure} />
+                  <CaseSection data={section} onExportFigure={onExportFigure} onAskParagraph={onAskParagraph} />
                 ) : (
                   <div style={{ fontSize: 12.5, color: 'var(--danger)' }}>
                     该小题没有算出结果{section.result?.error ? `：${section.result.error}` : '，请回面板检查输入。'}

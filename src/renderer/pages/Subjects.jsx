@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getRoleSettings, isRoleConfigured } from "../store/aiSettings.js";
 import { useDialog } from "../components/DialogProvider.jsx";
 import { textQuality, repairGhostText } from "../../shared/textQuality.js";
+import Sticker from "../components/Sticker.jsx";
 
 /**
  * 科目管理页
@@ -17,6 +18,14 @@ import { textQuality, repairGhostText } from "../../shared/textQuality.js";
  */
 
 const MODE_LABEL = { learn: "学习模式", exam: "备考模式" };
+const SUBJECT_PALETTE = [
+  "var(--category-yanyu)",
+  "var(--category-shuliang)",
+  "var(--category-panduan)",
+  "var(--category-ziliao)",
+  "var(--category-changshi)",
+  "var(--accent)",
+];
 const PARSE_MODE_KEY = "openexam.textbookParseMode";
 const PAGE_BUDGET_KEY = "openexam.textbookPageBudget";
 const VISION_CONCURRENCY = 3;
@@ -867,36 +876,42 @@ export default function Subjects({ onNavigate }) {
   const elapsed = pipeline ? formatElapsed(clock - (pipeline.startedAt || clock)) : "";
 
   return (
-    <div className="page-inner subjects-page">
-      <header className="subjects-header">
-        <div>
-          <h2>我的科目</h2>
-          <p className="subjects-sub">
-            先创建科目，再上传教材让 AI 建知识清单、收例题习题，最后按需设置考试日期（设了就是备考模式）。
+    <div className="sm-page">
+      <header className="sm-head">
+        <div className="sm-head-main">
+          <span className="sm-eyebrow">Subjects · 科目手账</span>
+          <h1 className="sm-title">
+            我的科目
+            <Sticker variant="desk" shape="rect" size={52} rotate={-4} style={{ width: "220px", height: "82px" }} />
+          </h1>
+          <p className="sm-sub">
+            先建科目，再上传教材让 AI 建知识清单、收例题习题，最后按需设考试日期（设了就是备考模式）。
             数学 / 英语 / 政治 / 专业课已预置并关联题库，可以直接改名或上传教材。
           </p>
         </div>
-        <div className="subject-parse-controls">
-          <div className="subject-parse-mode" role="group" aria-label="教材解析模式">
-            <span className="subject-parse-mode-label">解析模式</span>
-            <button
-              type="button"
-              className={parseMode === "fast" ? "is-active" : ""}
-              onClick={() => changeParseMode("fast")}
-              title="数字版 PDF 直接取文字层，只有扫描页才调识图模型：最快"
-            >
-              快速
-            </button>
-            <button
-              type="button"
-              className={parseMode === "precise" ? "is-active" : ""}
-              onClick={() => changeParseMode("precise")}
-              title="每页都渲染成图片交给识图模型：公式与版式更准，但慢很多"
-            >
-              精读
-            </button>
+        <div className="sm-head-side">
+          <div className="sm-parse">
+            <span className="sm-parse-label">解析模式</span>
+            <div className="sm-seg" role="group" aria-label="教材解析模式">
+              <button
+                type="button"
+                className={parseMode === "fast" ? "is-active" : ""}
+                onClick={() => changeParseMode("fast")}
+                title="数字版 PDF 直接取文字层，只有扫描页才调识图模型：最快"
+              >
+                快速
+              </button>
+              <button
+                type="button"
+                className={parseMode === "precise" ? "is-active" : ""}
+                onClick={() => changeParseMode("precise")}
+                title="每页都渲染成图片交给识图模型：公式与版式更准，但慢很多"
+              >
+                精读
+              </button>
+            </div>
           </div>
-          <label className="subject-page-budget" title="扫描版教材每页都要识图，分批解析更可控；已解析的页下次会自动跳过">
+          <label className="sm-budget" title="扫描版教材每页都要识图，分批解析更可控；已解析的页下次会自动跳过">
             <span>本次解析</span>
             <select value={pageBudget} onChange={(event) => changePageBudget(event.target.value)}>
               {PAGE_BUDGET_OPTIONS.map((option) => (
@@ -908,55 +923,57 @@ export default function Subjects({ onNavigate }) {
       </header>
 
       {/* 第一步：创建科目（只填名称） */}
-      <section className="subject-create">
-        <div className="subject-create-row">
-          <input
-            className="subject-input"
-            placeholder="新建科目（可选）：如 高等数学（上）、英语四级"
-            value={newName}
-            maxLength={40}
-            onChange={(event) => setNewName(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter" && !creating) handleCreate(); }}
-          />
-          <button
-            type="button"
-            className="subject-create-btn"
-            onClick={handleCreate}
-            disabled={creating || !newName.trim()}
-          >
-            {creating ? "创建中…" : "创建科目"}
-          </button>
-        </div>
-        {pipeline ? (
-          <div className="subject-pipeline">
-            <div className="subject-pipeline-bar">
-              <div style={{ width: `${pipeline.percent || 8}%` }} />
-            </div>
-            <span>{pipeline.detail}</span>
-            <span className="subject-pipeline-elapsed">{elapsed}</span>
-            {pipeline.stage === "convert" || pipeline.stage === "transcribe" ? (
-              <button type="button" className="subject-pipeline-cancel" onClick={cancelPipeline}>停止</button>
-            ) : null}
-          </div>
-        ) : null}
+      <section className="sm-create">
+        <span className="sm-create-ico" aria-hidden="true">＋</span>
+        <input
+          className="sm-create-input"
+          placeholder="新建科目：如 高等数学（上）、英语四级"
+          value={newName}
+          maxLength={40}
+          onChange={(event) => setNewName(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter" && !creating) handleCreate(); }}
+        />
+        <button
+          type="button"
+          className="sm-create-btn"
+          onClick={handleCreate}
+          disabled={creating || !newName.trim()}
+        >
+          {creating ? "创建中…" : "创建科目"}
+        </button>
       </section>
+      {pipeline ? (
+        <div className="sm-pipeline">
+          <div className="sm-pipeline-bar">
+            <div style={{ width: `${pipeline.percent || 8}%` }} />
+          </div>
+          <span className="sm-pipeline-detail">{pipeline.detail}</span>
+          <span className="sm-pipeline-elapsed">{elapsed}</span>
+          {pipeline.stage === "convert" || pipeline.stage === "transcribe" ? (
+            <button type="button" className="sm-pipeline-cancel" onClick={cancelPipeline}>停止</button>
+          ) : null}
+        </div>
+      ) : null}
 
       <input ref={fileRef} type="file" accept=".pdf,image/*" style={{ display: "none" }} onChange={onFileChange} />
 
       {/* 科目列表 */}
-      <div className="subject-grid">
-        {subjects.map((subject) => {
+      <div className="sm-grid">
+        {subjects.map((subject, index) => {
           const stats = statsMap[subject.id] || { papers: 0, questions: 0, wrong: 0 };
           const days = daysUntil(subject.examDate);
           const textbookReady = subject.textbookStatus === "ready";
           const textbookFailed = subject.textbookStatus === "failed";
           const busy = pipeline?.subjectId === subject.id && pipeline.stage !== "done";
+          const tint = SUBJECT_PALETTE[index % SUBJECT_PALETTE.length];
+          const urgent = days !== null && days <= 30;
           return (
-            <div key={subject.id} className={`subject-card${busy ? " is-busy" : ""}`}>
-              <div className="subject-card-head">
+            <article key={subject.id} className={`sm-card${busy ? " is-busy" : ""}`} style={{ "--subj": tint }}>
+              <div className="sm-card-top">
+                <span className="sm-card-dot" aria-hidden="true" />
                 {editingId === subject.id ? (
                   <input
-                    className="subject-input subject-rename"
+                    className="sm-rename"
                     value={editName}
                     autoFocus
                     maxLength={40}
@@ -968,37 +985,43 @@ export default function Subjects({ onNavigate }) {
                     onBlur={commitRename}
                   />
                 ) : (
-                  <strong title={subject.name}>{subject.name}</strong>
+                  <strong className="sm-card-name" title={subject.name}>{subject.name}</strong>
                 )}
-                <span className="subject-head-tools">
+                <span className="sm-card-tools">
                   {editingId === subject.id ? (
-                    <button type="button" className="subject-tool" title="保存改名" onMouseDown={(event) => { event.preventDefault(); commitRename(); }}>✓</button>
+                    <button type="button" className="sm-tool" title="保存改名" onMouseDown={(event) => { event.preventDefault(); commitRename(); }}>✓</button>
                   ) : (
-                    <button type="button" className="subject-tool" title="重命名" onClick={() => startRename(subject)}>✎</button>
+                    <button type="button" className="sm-tool" title="重命名" onClick={() => startRename(subject)}>✎</button>
                   )}
-                  <span className={`subject-mode-badge ${subject.mode === "exam" ? "is-exam" : ""}`}>
+                  <span className={`sm-mode${subject.mode === "exam" ? " is-exam" : ""}`}>
                     {MODE_LABEL[subject.mode]}
                   </span>
                 </span>
               </div>
 
-              <div className="subject-card-meta">
+              <div className="sm-card-exam">
                 {subject.mode === "exam" && subject.examDate ? (
-                  <span className={days !== null && days <= 30 ? "is-urgent" : ""}>
-                    考试 {subject.examDate}（{days !== null && days >= 0 ? `还有 ${days} 天` : "已过期"}）
-                  </span>
+                  <>
+                    <span className={`sm-countdown${urgent ? " is-urgent" : ""}`}>
+                      <b>{days !== null && days >= 0 ? days : 0}</b>
+                      <em>{days !== null && days >= 0 ? "天后考试" : "已过期"}</em>
+                    </span>
+                    <span className="sm-exam-date">{subject.examDate}</span>
+                  </>
                 ) : (
-                  <span>按自己的节奏学</span>
+                  <span className="sm-exam-learn">按自己的节奏学</span>
                 )}
-                <span>·</span>
-                <span title="与题库分类联动：预置科目的题目按分类自动归属">
-                  题库 {stats.questions} 题 / {stats.papers} 卷{stats.wrong ? ` / 错题 ${stats.wrong}` : ""}
-                </span>
+              </div>
+
+              <div className="sm-card-stats">
+                <span className="sm-stat"><b>{stats.questions}</b> 题</span>
+                <span className="sm-stat"><b>{stats.papers}</b> 卷</span>
+                {stats.wrong ? <span className="sm-stat is-wrong"><b>{stats.wrong}</b> 错题</span> : null}
               </div>
 
               {/* 第二步：资料管理（应用内页面：主教材 + 补充资料） */}
-              <div className="subject-card-textbook">
-                <span className={textbookReady ? "is-ready" : ""}>
+              <div className="sm-card-book">
+                <span className={`sm-book${textbookReady ? " is-ready" : ""}`}>
                   {subject.textbookName
                     ? `主教材：${subject.textbookName.slice(0, 16)}${
                       textbookReady
@@ -1006,50 +1029,53 @@ export default function Subjects({ onNavigate }) {
                         : subject.textbookStatus === "parsing"
                           ? "（解析中）"
                           : textbookFailed
-                            ? "（上次解析中断）"
+                            ? "（上次中断）"
                             : ""
                     }`
                     : "主教材：未上传"}
                 </span>
-                <button type="button" className="subject-action" onClick={() => openMaterials(subject)} disabled={busy}>
+                <button type="button" className="sm-chip sm-chip--solid" onClick={() => openMaterials(subject)} disabled={busy}>
                   资料管理
                 </button>
               </div>
 
               {/* 第三步：考试日期（可选） */}
-              <div className="subject-card-date">
+              <div className="sm-card-date">
                 <input
                   type="date"
-                  className="subject-input subject-date"
+                  className="sm-date"
                   value={dateDraft[subject.id] ?? subject.examDate ?? ""}
                   onChange={(event) => setDateDraft((prev) => ({ ...prev, [subject.id]: event.target.value }))}
                 />
-                <button type="button" className="subject-action" onClick={() => handleExamDateSave(subject)} disabled={busy}>
+                <button type="button" className="sm-chip" onClick={() => handleExamDateSave(subject)} disabled={busy}>
                   {dateDraft[subject.id] === "" ? "取消考试" : "保存日期"}
                 </button>
               </div>
 
-              <div className="subject-card-actions">
-                <button type="button" className="subject-action primary" onClick={() => goAsk(subject)} disabled={busy}>
+              <div className="sm-card-actions">
+                <button type="button" className="sm-chip sm-chip--primary" onClick={() => goAsk(subject)} disabled={busy}>
                   去问助教
                 </button>
                 {textbookReady ? (
-                  <button type="button" className="subject-action" onClick={() => onNavigate?.("notes")}>
+                  <button type="button" className="sm-chip" onClick={() => onNavigate?.("notes")}>
                     知识清单
                   </button>
                 ) : null}
-                <button type="button" className="subject-action" onClick={() => openChapterStructure(subject)} disabled={busy}>
+                <button type="button" className="sm-chip" onClick={() => openChapterStructure(subject)} disabled={busy}>
                   章节结构
                 </button>
-                <button type="button" className="subject-action danger" onClick={() => handleDelete(subject)} disabled={busy}>
+                <button type="button" className="sm-chip sm-chip--danger" onClick={() => handleDelete(subject)} disabled={busy}>
                   删除
                 </button>
               </div>
-            </div>
+            </article>
           );
         })}
         {!subjects.length ? (
-          <div className="subject-empty">还没有科目。在上面输入名称创建一个；数学 / 英语 / 政治 / 专业课首次启动时会自动预置。</div>
+          <div className="sm-empty">
+            <Sticker variant="write" size={156} rotate={-4} />
+            <p>还没有科目。在上面输入名称创建一个；数学 / 英语 / 政治 / 专业课首次启动时会自动预置。</p>
+          </div>
         ) : null}
       </div>
 
@@ -1073,7 +1099,7 @@ export default function Subjects({ onNavigate }) {
             {!structurePanel.loading ? (
               <div className="structure-list">
                 {structurePanel.chapters.map((chapter, index) => (
-                  <div className="structure-row" key={`${chapter.no}-${index}`}>
+                  <div className="structure-row" key={chapter.id ?? chapter.no}>
                     <span className={`structure-no ${chapter.auto ? "is-auto" : ""}`}>{chapter.auto ? "待核" : `第${chapter.no}章`}</span>
                     <input
                       className="subject-input structure-title"

@@ -1,23 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TEMPLATES, fillSlots } from "./writingContent.js";
 import WritingEssay, { THEME_COLORS, MARK_CATEGORY_META } from "./WritingEssay.jsx";
 import { buildSlotColors, slotStyle } from "./writingSlots.js";
+import { buildTemplate, readOverrides, OVERRIDE_KEY } from "./writingMaterialTemplate.js";
+import "./writing-material.css";
 import Icon from "../../components/ui/Icon.jsx";
+import PaperFloatCard from "../paper/PaperFloatCard.jsx";
 import "./writing-pane.css";
 
-const VIEWS = [
-  { id: "templates", label: "模板图谱" },
-  { id: "sentences", label: "逐句精讲" },
-];
+
 
 function getApi() {
   return window.openexam?.translationReview;
 }
 
 const isEmptyList = (value) => !Array.isArray(value) || value.length === 0;
-
-/** 卡片头部只留「第1段·树立靶子」，去掉函数标签里的括注，省一行高度 */
-const shortRef = (label) => String(label || "").replace(/（[^）]*）|\([^)]*\)/g, "").trim();
 
 /** 人工改过的主题词按「模板 + 当前话题」存本机，下次打开还在 */
 const editsKeyOf = (templateId) => `openexam:writing:wordEdits:${templateId}`;
@@ -60,12 +57,72 @@ function mergeTemplateOverride(base, patch) {
   return merged;
 }
 
+/** 浮窗里的单词详情：与真题卷阅读的标记详情保持同一套结构 */
+function MarkFloatDetail({ mark, onRemove }) {
+  if (!mark) return <p className="wp-muted">该标记已移除。</p>;
+  const meta = MARK_CATEGORY_META[mark.category] || MARK_CATEGORY_META.writing;
+  return (
+    <div className="wp-float-mark">
+      <div className="wp-float-mark-head">
+        <strong className="wp-float-word">{mark.focusEn}</strong>
+        <span className={`wp-cat-chip is-${mark.category || "writing"}`}>{meta.label}</span>
+      </div>
+      <p className="wp-float-hint">{mark.hintZh || "暂无中文释义"}</p>
+      {mark.contextEn ? (
+        <section className="wp-float-section">
+          <h4>例句</h4>
+          <p className="wp-float-example">{mark.contextEn}</p>
+        </section>
+      ) : null}
+      <section className="wp-float-section">
+        <h4>出处</h4>
+        <p className="wp-float-ref">
+          {mark.essayRef || "写作积累"}{mark.sentenceLabel ? ` · ${mark.sentenceLabel}` : ""}
+        </p>
+      </section>
+      <div className="wp-float-actions">
+        <button type="button" className="wp-btn ghost" onClick={() => onRemove?.(mark.id)}>移除标记</button>
+      </div>
+    </div>
+  );
+}
+
+/** 浮窗里的词汇本：取代原来内嵌在作文页底部的「已标记写作词汇」面板 */
+function MarkFloatList({ marks, activeMarkId, onOpen, onRemove }) {
+  return (
+    <section className="wp-marks is-float">
+      <h3>已标记写作词汇（{marks.length}）</h3>
+      {marks.length ? (
+        <ul>
+          {marks.map((item) => (
+            <li key={item.id} className={activeMarkId === item.id ? "is-active" : ""}>
+              <button type="button" className="wp-mark-row" onClick={() => onOpen?.(item)}>
+                <span className={`wp-cat-chip is-${item.category || "writing"}`}>
+                  {(MARK_CATEGORY_META[item.category] || MARK_CATEGORY_META.writing).label}
+                </span>
+                <span className="wp-mark-word">{item.focusEn}</span>
+                <span className="wp-mark-hint">{item.hintZh}</span>
+                <span className="wp-mark-ref">{item.essayRef}{item.sentenceLabel ? ` · ${item.sentenceLabel}` : ""}</span>
+              </button>
+              <button type="button" className="wp-mark-del" onClick={() => onRemove?.(item.id)}>移除</button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="wp-muted">还没有标记。阅读模式下选中句中的好词/好词组加入积累本。</p>
+      )}
+    </section>
+  );
+}
+
 export default function WritingPane({ onOpenLibrary } = {}) {
   const [view, setView] = useState("templates");
   const [templateId, setTemplateId] = useState(TEMPLATES[0].id);
   const [level, setLevel] = useState("advanced");
   const [readMode, setReadMode] = useState("read");
   const [openSlots, setOpenSlots] = useState([]);
+  // 资料背诵取舍写 localStorage，改完 +1 触发 buildTemplate 重算
+  const [reciteRev, setReciteRev] = useState(0);
   const [topicOverride, setTopicOverride] = useState(null);
   // 金句主题独立选择（与作文主题解耦）
   const [goldTheme, setGoldTheme] = useState("");
@@ -78,6 +135,9 @@ export default function WritingPane({ onOpenLibrary } = {}) {
   const [expandedKey, setExpandedKey] = useState(null);
   const [imported, setImported] = useState([]);
   const [marks, setMarks] = useState([]);
+  // 标记词浮窗：与真题卷阅读同一套可拖动 / 记住位置的 PaperFloatCard
+  const [floats, setFloats] = useState([]);
+  const floatZRef = useRef(10);
   const [dialog, setDialog] = useState(null);
   const [pendingWord, setPendingWord] = useState("");
   const [busy, setBusy] = useState(false);
@@ -118,15 +178,40 @@ export default function WritingPane({ onOpenLibrary } = {}) {
   const templates = useMemo(() => {
     const map = new Map();
     TEMPLATES.forEach((item) => map.set(item.id, item));
-    imported.forEach((item) => map.set(item.id, mergeTemplateOverride(map.get(item.id), item)));
+    // 资料（翻译焚诀 / 焚诀plus / 批改报告 / 讲义）统一来自「外部导入」的资料库记录，
+    // 不再内置；导入后与作文模板一起并入同一列表，走通用拍平渲染。
+    imported.forEach((item) => {
+      // 资料（翻译搭配 / 技巧精讲 / 作文批改 / 讲义）走通用拍平渲染，避免变成「0 句」坏模板
+      if (item?.kind === "material" || item?.questionType === "material") {
+        map.set(item.id, { ...buildTemplate(item), id: item.id, imported: true, isMaterial: true });
+        return;
+      }
+      map.set(item.id, mergeTemplateOverride(map.get(item.id), item));
+    });
     return [...map.values()];
-  }, [imported]);
+  }, [imported, reciteRev]);
 
   const builtinIds = useMemo(() => new Set(TEMPLATES.map((item) => item.id)), []);
   const template = useMemo(
     () => templates.find((item) => item.id === templateId) || templates[0],
     [templates, templateId],
   );
+  const isMaterial = Boolean(template?.isMaterial);
+  const emptySet = useMemo(() => new Set(), []);
+  const emptyMap = useMemo(() => ({}), []);
+  const emptyArr = useMemo(() => [], []);
+  const noop = useCallback(() => {}, []);
+  // 资料句子右键：切换「背诵价值」，写回本机后触发重算（圆点 / 练习过滤即时更新）
+  const onToggleRecite = useCallback((sentenceId) => {
+    if (!isMaterial) return;
+    const id = template.id || "material";
+    const map = readOverrides(id);
+    const current = template.sentences?.find((item) => item.id === sentenceId);
+    const wasValuable = current ? current.recitable !== false : true;
+    map[sentenceId] = !wasValuable;
+    try { window.localStorage.setItem(OVERRIDE_KEY(id), JSON.stringify(map)); } catch { /* 忽略 */ }
+    setReciteRev((value) => value + 1);
+  }, [isMaterial, template]);
   // 金句主题独立选择（与作文主题解耦）：默认第一条
   const goldAll = template.goldQuotes || [];
   const goldOptions = goldAll.map((quote) => quote.label);
@@ -275,8 +360,9 @@ export default function WritingPane({ onOpenLibrary } = {}) {
   const toggleSlot = (sentence, key) => {
     const id = `${sentence.id}:${key}`;
     setOpenSlots((prev) => {
-      if (prev.some((item) => item.id === id)) return prev.filter((item) => item.id !== id);
-      return [...prev, {
+      // 一次只展开一个挖空：点同一个收起，点别的直接替换
+      if (prev.some((item) => item.id === id)) return [];
+      return [{
         id,
         key,
         sentenceLabel: `第${sentence.block}段 · ${sentence.functionTag}`,
@@ -351,6 +437,11 @@ export default function WritingPane({ onOpenLibrary } = {}) {
 
   const openEdit = () => {
     if (!template) return;
+    if (template.isMaterial) {
+      setToast("资料为只读展示，暂不支持逐句编辑");
+      setTimeout(() => setToast(""), 2200);
+      return;
+    }
     setEditRows((template.sentences || []).map((s) => ({
       id: s.id,
       seq: s.seq,
@@ -430,18 +521,62 @@ export default function WritingPane({ onOpenLibrary } = {}) {
     }
   };
 
+  
+
   const removeMark = async (markId) => {
     try {
       const resp = await getApi()?.writing?.removeWord?.({ markId });
       if (resp?.ok) {
         await loadMarks();
-        setToast(resp.data?.cardRemoved ? "已移除标记（无其他引用，卡片已删）" : "已移除标记（卡片保留）");
-        setTimeout(() => setToast(""), 2400);
+        setToast("已移除标记");
+        setTimeout(() => setToast(""), 2200);
       }
-    } catch {
-      /* 忽略 */
-    }
+    } catch { /* 忽略 */ }
   };
+
+  // 浮窗引擎：与真题卷阅读共用 PaperFloatCard（可拖动 / 记住位置）
+  const raiseFloat = (id) => {
+    floatZRef.current += 1;
+    setFloats((prev) => prev.map((panel) => (panel.id === id ? { ...panel, z: floatZRef.current } : panel)));
+  };
+  const closeFloat = (id) => setFloats((prev) => prev.filter((panel) => panel.id !== id));
+  const openFloat = (panel) => {
+    setFloats((prev) => {
+      const existing = prev.find((item) => item.id === panel.id);
+      floatZRef.current += 1;
+      if (existing) return prev.map((item) => (item.id === panel.id ? { ...item, z: floatZRef.current } : item));
+      const index = prev.length;
+      return [...prev, {
+        ...panel,
+        z: floatZRef.current,
+        initial: {
+          x: Math.max(16, Math.min(window.innerWidth - 380, (panel.x ?? window.innerWidth - 400) - index * 16)),
+          y: Math.max(70, Math.min(window.innerHeight - 240, (panel.y ?? 120) + index * 16)),
+          w: panel.w || 340,
+          h: panel.h || 360,
+        },
+      }];
+    });
+  };
+  // 点击正文 / 资料里的已标记词：开单词详情浮窗
+  const openMarkFloat = (mark, event) => {
+    if (!mark?.id) return;
+    openFloat({
+      id: `mark-${mark.id}`,
+      kind: "mark",
+      markId: mark.id,
+      x: event?.clientX ? event.clientX + 18 : undefined,
+      y: event?.clientY ? event.clientY - 20 : undefined,
+    });
+  };
+  // 顶栏「已标记 N 条」：开词汇本浮窗
+  const openMarksFloat = () => openFloat({ id: "marks", kind: "list", w: 430, h: 420, x: window.innerWidth - 470, y: 130 });
+  const removeMarkInFloat = async (markId) => { await removeMark(markId); closeFloat(`mark-${markId}`); };
+  const resolveFloatMark = (panel) => marks.find((item) => item.id === panel.markId) || null;
+  const activeMarkId = useMemo(() => {
+    const panel = [...floats].reverse().find((item) => item.kind === "mark");
+    return panel ? panel.markId : null;
+  }, [floats]);
 
   const removeTemplate = async (event, id) => {
     event.stopPropagation();
@@ -507,6 +642,24 @@ export default function WritingPane({ onOpenLibrary } = {}) {
     setImportBusy(true);
     setImportError("");
     try {
+      // 明显是「翻译讲义」的整段文本（如翻译焚诀）：直接按资料结构化，保留低级/高级写法分组
+      const looksGuide = !raw.startsWith("{") && /第[一二三四五六七八九十]+类|低级写法|低分写法|低端写法|高级处理|常用表达|翻译焚诀/.test(raw);
+      if (looksGuide) {
+        const resp = await getApi()?.writing?.importMaterial?.({ text: raw, docType: "translation_guide", sourceDoc: importSource });
+        if (resp?.ok) {
+          await loadTemplates();
+          const id = resp.data?.material?.id;
+          if (id) setTemplateId(id);
+          setView("sentences");
+          setImportOpen(false);
+          resetImport();
+          setToast(`已解析导入资料：${resp.data?.material?.title || ""}`);
+          setTimeout(() => setToast(""), 2600);
+        } else {
+          setImportError(resp?.message || "解析资料失败");
+        }
+        return;
+      }
       if (raw.startsWith("{")) {
         const obj = JSON.parse(raw);
         setPreview(obj, importSource, obj?.quality || null);
@@ -569,6 +722,32 @@ export default function WritingPane({ onOpenLibrary } = {}) {
       setImportError("模板 JSON 格式错误，请检查后再导入");
       return;
     }
+    // JSON 带 blocks 无 sentences / kind=material → 按「资料」导入（不走模板 80% 中文门禁）
+    const looksMaterial = obj && (obj.kind === "material" || (Array.isArray(obj.blocks) && !Array.isArray(obj.sentences)));
+    if (looksMaterial) {
+      setImportBusy(true);
+      setImportError("");
+      try {
+        const resp = await getApi()?.writing?.importMaterial?.({ payload: obj, sourceDoc: importSource });
+        if (resp?.ok) {
+          await loadTemplates();
+          const id = resp.data?.material?.id || obj.id;
+          if (id) setTemplateId(id);
+          setView("sentences");
+          setImportOpen(false);
+          resetImport();
+          setToast(`已导入资料：${resp.data?.material?.title || obj.title || ""}`);
+          setTimeout(() => setToast(""), 2600);
+        } else {
+          setImportError(resp?.message || "导入资料失败");
+        }
+      } catch (err) {
+        setImportError(err?.message || "导入资料失败");
+      } finally {
+        setImportBusy(false);
+      }
+      return;
+    }
     setImportBusy(true);
     setImportError("");
     try {
@@ -592,14 +771,14 @@ export default function WritingPane({ onOpenLibrary } = {}) {
   };
 
   return (
-    <div className={`wp-page ${view === "sentences" ? "has-slot-rail" : ""}`}>
+    <div className={`wp-page ${view === "sentences" && !isMaterial ? "has-slot-rail" : ""}`}>
       <header className="wp-head">
         <div>
           <h2>写作</h2>
           <p>读模板、拆句式、积累写作词汇；选中英文即可标记。</p>
         </div>
         <div className="wp-head-right">
-          <span className="wp-count">已标记 {marks.length} 条</span>
+          <button type="button" className="wp-count wp-count-btn" onClick={openMarksFloat} title="查看已标记写作词汇（浮窗）">已标记 {marks.length} 条</button>
           {pendingWord ? <span className="wp-count">AI 补释义：{pendingWord}…</span> : null}
           <button type="button" className="wp-btn" onClick={openEdit}>编辑模板</button>
           <button type="button" className="wp-btn" onClick={() => { setImportOpen(true); resetImport(); }}>导入模板</button>
@@ -608,19 +787,12 @@ export default function WritingPane({ onOpenLibrary } = {}) {
       </header>
 
       <nav className="wp-tabs">
-        {VIEWS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`wp-tab ${view === item.id ? "is-active" : ""}`}
-            onClick={() => setView(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+        {view === "sentences" ? (
+          <button type="button" className="wp-back-btn" onClick={() => setView("templates")}>← 返回</button>
+        ) : null}
         <select className="wp-select" value={templateId} onChange={(event) => pickTemplate(event.target.value)}>
           {templates.map((item) => (
-            <option key={item.id} value={item.id}>{item.title}</option>
+            <option key={item.id} value={item.id}>{item.isMaterial ? "资料 · " : ""}{item.title}</option>
           ))}
         </select>
       </nav>
@@ -636,7 +808,7 @@ export default function WritingPane({ onOpenLibrary } = {}) {
               return (
                 <div
                   key={item.id}
-                  className="wp-card"
+                  className={`wp-card${item.isMaterial ? " wp-card-material" : ""}`}
                   role="button"
                   tabIndex={0}
                   onClick={() => pickTemplate(item.id)}
@@ -644,7 +816,7 @@ export default function WritingPane({ onOpenLibrary } = {}) {
                 >
                   <div className="wp-card-top">
                     <strong>{item.title}</strong>
-                    <span className="wp-chip">{builtin ? item.examLevel : "导入"}</span>
+                    <span className={`wp-chip${item.isMaterial ? " is-material" : ""}`}>{builtin ? item.examLevel : item.isMaterial ? "资料" : "导入"}</span>
                   </div>
                   <span className="wp-card-sub">{item.subtitle}</span>
                   <p className="wp-card-summary">{item.summary}</p>
@@ -670,6 +842,9 @@ export default function WritingPane({ onOpenLibrary } = {}) {
 
         {view === "sentences" ? (
           <div className="wp-essay-view">
+            {isMaterial ? (
+              <p className="wp-recite-tip">右上角圆点 = 有背诵价值；在句子上右键可取消 / 恢复，练习只练“要背”的句子。</p>
+            ) : null}
             <WritingEssay
               template={template}
               level={level}
@@ -678,30 +853,16 @@ export default function WritingPane({ onOpenLibrary } = {}) {
               onRequestMark={quickAddMark}
               readMode={readMode}
               setReadMode={setReadMode}
-              openSlots={openSlots}
-              onToggleSlot={toggleSlot}
-              mapping={mapping}
-              pickedKeys={pickedKeys}
-              slotColors={slotColors}
+              openSlots={isMaterial ? emptyArr : openSlots}
+              onToggleSlot={isMaterial ? noop : toggleSlot}
+              mapping={isMaterial ? emptyMap : mapping}
+              pickedKeys={isMaterial ? emptySet : pickedKeys}
+              slotColors={isMaterial ? emptyMap : slotColors}
+              showReciteMarks={isMaterial}
+              onToggleRecite={isMaterial ? onToggleRecite : null}
+              onOpenMark={openMarkFloat}
+              activeMarkId={activeMarkId}
             />
-            <section className="wp-marks">
-              <h3>已标记写作词汇（{marks.length}）</h3>
-              {marks.length ? (
-                <ul>
-                  {marks.map((item) => (
-                    <li key={item.id}>
-                      <span className="wp-mark-word">{item.focusEn}</span>
-                      <span className="wp-mark-hint">{item.hintZh}</span>
-                      <span className="wp-mark-ref">{item.essayRef}{item.sentenceLabel ? ` · ${item.sentenceLabel}` : ""}</span>
-                      <button type="button" className="wp-mark-del" onClick={() => removeMark(item.id)}>移除</button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="wp-muted">还没有标记。阅读模式下选中句中的好词/好词组加入积累本。</p>
-              )}
-            </section>
-
             {template.samples?.length ? (
               <details className="wp-more">
                 <summary>范文精读（{template.samples.length}）</summary>
@@ -737,7 +898,7 @@ export default function WritingPane({ onOpenLibrary } = {}) {
         ) : null}
       </div>
 
-      {view === "sentences" ? (
+      {view === "sentences" && !isMaterial ? (
         <aside className="wp-essay-side" style={{ "--wp-theme": themeColor }}>
           <div className="wp-side-top">
             <div className="wp-side-head">
@@ -750,21 +911,6 @@ export default function WritingPane({ onOpenLibrary } = {}) {
                 <span className="wp-side-count">{openSlots.length} / {template.slots?.length || 0}</span>
               </div>
             </div>
-            {topicList.length > 1 ? (
-              <label className="wp-side-topic-row">
-                <span className="wp-side-topic-label">主题</span>
-                <select
-                  className="wp-gap-theme-select wp-side-topic-select"
-                  aria-label="替换主题"
-                  value={currentTopicIndex}
-                  onChange={(event) => { setEditing(null); selectTopic(Number(event.target.value)); }}
-                >
-                  {topicList.map((topic, index) => (
-                    <option key={`${topic.label || "topic"}_${index}`} value={index}>{topic.label || `话题 ${index + 1}`}</option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
             <nav className="wp-outline" aria-label="段落导航">
               <span className="wp-outline-label">段落定位</span>
               <div>
@@ -792,8 +938,19 @@ export default function WritingPane({ onOpenLibrary } = {}) {
                 >
                   <div className="wp-gap-item-head">
                     <span className="wp-gap-key">{slot.key}</span>
-                    {slot.key === "金句" ? null : (
-                      <span className="wp-gap-item-ref" title={slot.sentenceLabel}>{shortRef(slot.sentenceLabel)}</span>
+                    {slot.key === "金句" || topicList.length <= 1 ? null : (
+                      <select
+                        className="wp-gap-theme-select wp-gap-theme-inline"
+                        aria-label="该挖空的主题"
+                        title="给这个挖空切换主题"
+                        value={currentTopicIndex}
+                        onChange={(event) => { setEditing(null); selectTopic(Number(event.target.value)); }}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {topicList.map((topic, index) => (
+                          <option key={`${topic.label || "topic"}_${index}`} value={index}>{topic.label || `话题 ${index + 1}`}</option>
+                        ))}
+                      </select>
                     )}
                     {slot.key === "金句" && goldOptions.length > 1 ? (
                       <select
@@ -821,10 +978,11 @@ export default function WritingPane({ onOpenLibrary } = {}) {
                     <button
                       type="button"
                       className="wp-gap-close"
-                      aria-label={`收起${slot.key}`}
-                      onClick={() => setOpenSlots((prev) => prev.filter((item) => item.id !== slot.id))}
+                      aria-label={`关闭${slot.key}`}
+                      title="关闭"
+                      onClick={() => setOpenSlots([])}
                     >
-                      收起
+                      <Icon name="close" size={12} />
                     </button>
                   </div>
                   {editing?.key === slot.key ? (
@@ -925,7 +1083,7 @@ export default function WritingPane({ onOpenLibrary } = {}) {
               <span className="wp-side-empty-mark" aria-hidden="true"><i /><i /><i /></span>
               <strong>从正文选择一个挖空</strong>
               <p>点击带虚线下划线的内容，对应的替换表达会显示在这里。</p>
-              <span>可同时展开多个挖空，方便对照。</span>
+              <span>一次展开一个挖空，点 X 收起。</span>
             </div>
           )}
         </aside>
@@ -1076,6 +1234,29 @@ export default function WritingPane({ onOpenLibrary } = {}) {
           </div>
         </div>
       ) : null}
+
+      {floats.map((panel) => (
+        <PaperFloatCard
+          key={panel.id}
+          id={`writing-${panel.id}`}
+          title={panel.kind === "mark" ? "写作词汇详情" : "已标记写作词汇"}
+          initial={panel.initial}
+          z={panel.z}
+          onFocus={() => raiseFloat(panel.id)}
+          onClose={() => closeFloat(panel.id)}
+        >
+          {panel.kind === "mark" ? (
+            <MarkFloatDetail mark={resolveFloatMark(panel)} onRemove={removeMarkInFloat} />
+          ) : (
+            <MarkFloatList
+              marks={marks}
+              activeMarkId={activeMarkId}
+              onOpen={(mark) => openMarkFloat(mark)}
+              onRemove={removeMarkInFloat}
+            />
+          )}
+        </PaperFloatCard>
+      ))}
     </div>
   );
 }

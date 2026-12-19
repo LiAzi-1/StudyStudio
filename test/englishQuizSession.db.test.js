@@ -97,14 +97,24 @@ test('cardStatsMap：作答后能聚合正确率', () => {
   // 至少存在若干已提交卡的统计
   assert.ok(stats.size >= 0);
 });
-test('submitAnswer：同义答案（alt_answers）计入判对', () => {
+test('submitAnswer：语音听写只认听到的原词，同义答案（alt_answers）不再计入判对', () => {
   db.prepare("UPDATE paper_examples SET alt_answers = ? WHERE id = 'ex_a'").run(JSON.stringify(['adopt measures']));
   const session = quizSession.startSession({ scope: {}, count: 3, typedOnly: false });
   const idxA = session.items.findIndex((item) => item.cardId === 'card_a');
   assert.ok(idxA >= 0, '本轮应包含 card_a');
-  const result = quizSession.submitAnswer({ sessionId: session.sessionId, index: idxA, userAnswer: 'adopt measures', hintLevel: 0 });
-  assert.equal(result.ok, true);
-  assert.equal(result.grade.verdict, 'correct');
+  const item = session.items[idxA];
+  // 例句里被挖空的原词（真正听到的词形）
+  const heard = item.blanked
+    ? item.exampleText.slice(item.blankStart, item.blankEnd)
+    : 'take measures';
+  // 填同义答案「adopt measures」不再算对：听力听写只认原词
+  const synonym = quizSession.submitAnswer({ sessionId: session.sessionId, index: idxA, userAnswer: 'adopt measures', hintLevel: 0 });
+  assert.equal(synonym.ok, true);
+  assert.notEqual(synonym.grade.verdict, 'correct', '近义答案不应再判对');
+  // 打出听到的原词才算对
+  const original = quizSession.submitAnswer({ sessionId: session.sessionId, index: idxA, userAnswer: heard, hintLevel: 0 });
+  assert.equal(original.ok, true);
+  assert.equal(original.grade.verdict, 'correct');
   quizSession.finishSession({ sessionId: session.sessionId });
 });
 test('buildItem：无例句时回退用 answer_en 作例句并模糊挖空', () => {

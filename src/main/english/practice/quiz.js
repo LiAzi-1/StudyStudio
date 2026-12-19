@@ -130,7 +130,9 @@ function buildTampered(focus, seed) {
 
 function buildTrueFalse({ root = {}, seed = 1 } = {}) {
   const normalized = normalizeRoot(root);
-  const positives = [normalized.focusEn, ...normalized.acceptedAnswers].filter(Boolean);
+  // 判断「对/错」只依据目标本身：同义/近义答案（acceptedAnswers）不再作为「正确陈述」，
+  // 免得把近义表达当成原词的对错题（已并入语音听写，近义不算对）。故 positives 只放 focusEn。
+  const positives = [normalized.focusEn].filter(Boolean);
   if (!normalized.focusEn) return { kind: 'quiz_tf', degrade: 'E-PRAC-005' };
 
   const tampered = buildTampered(normalized.focusEn, seed);

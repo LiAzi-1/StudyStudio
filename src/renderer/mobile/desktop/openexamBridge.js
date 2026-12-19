@@ -94,7 +94,7 @@ const METHODS = {
     'importFile', 'importPath', 'listDecks', 'listTags', 'listCards', 'listCardsPage', 'getQueue',
     'getStats', 'submitReview', 'getWrongBook', 'resetWrongCount', 'resetSubject', 'getCategoryStats', 'setCategory',
     'setStar', 'updateCard', 'deleteCard', 'reclassify', 'aiStatus', 'aiEnrich', 'candidates',
-    'confirmCandidates', 'purgeLegacy', 'rebuild', 'getViewPosition', 'setViewPosition',
+    'confirmCandidates', 'rebuild', 'getViewPosition', 'setViewPosition', 'setMastered',
   ],
 };
 

@@ -1,17 +1,18 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { ICONS, Ico, getAchievementTierStyle } from "../components/AchievementVisuals.jsx";
 import AchievementTile, { AchievementRing } from "../components/AchievementTile.jsx";
 import AchievementDialog from "../components/AchievementDialog.jsx";
 import { useAchievementUnlock } from "../components/AchievementUnlockCeremony.jsx";
 import { normalizeAchievements } from "../utils/achievementUtils.js";
 import { diffNewlyUnlocked } from "../utils/achievementUnlock.js";
+import growthHeader from "../assets/luo-xueqian/growth-header-clean.jpg";
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 const SectionHead = ({ icon, title, color = "var(--accent)", right }) => (
-  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 9, borderBottom: "1px solid var(--line)", marginBottom: 2 }}>
-    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-      <Ico d={icon} size={12} col={color} sw={2} />
-      <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>{title}</span>
+  <div className="gx-sec-head">
+    <div className="gx-sec-title">
+      <Ico d={icon} size={13} col={color} sw={2} />
+      <span>{title}</span>
     </div>
     {right}
   </div>
@@ -63,12 +64,62 @@ const getHeatmapSummary = (cell) => {
   };
 };
 
+// ─── Heatmap grid (own hover state so hovering does not re-render the page) ────
+const HeatmapGrid = React.memo(function HeatmapGrid({ heatmap }) {
+  const [hoveredCell, setHoveredCell] = useState(null);
+  const fallbackCell = heatmap[heatmap.length - 1] || { date: "", count: 0, sessions: 0, level: 0 };
+  const activeCell = hoveredCell?.date ? hoveredCell : fallbackCell;
+  const summary = getHeatmapSummary(activeCell);
+  const cells = heatmap.length > 0
+    ? heatmap.slice(0, 91)
+    : Array.from({ length: 91 }, () => ({ date: "", count: 0, sessions: 0, level: 0 }));
+  return (
+    <div className="gx-heat">
+      <div className="gx-heat-summary">
+        <div className="gx-heat-summary-main">
+          <div className="gx-heat-label">{summary.label}</div>
+          <div className="gx-heat-detail">{summary.detail}</div>
+        </div>
+        <span className="gx-heat-badge" style={{ color: summary.badgeColor, background: summary.badgeBg }}>{summary.badge}</span>
+      </div>
+
+      <div className="gx-heat-grid">
+        {cells.map((cell, idx) => {
+          const isActive = !!cell.date && activeCell?.date === cell.date;
+          return (
+            <div
+              key={idx}
+              title={cell.date ? `${cell.date} · ${cell.count}题 · ${cell.sessions || 0}次练习` : ""}
+              className={`gx-heat-cell${isActive ? " is-active" : ""}`}
+              style={{ background: heatBg(cell.level) }}
+              onMouseEnter={() => setHoveredCell(cell)}
+              onMouseLeave={() => setHoveredCell(null)}
+            >
+              {cell.count > 0 && (<span className="gx-heat-dot" />)}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="gx-heat-legend">
+        <div className="gx-heat-legend-scale">
+          <span>少</span>
+          {[0, 1, 2, 3, 4].map(level => (
+            <div key={level} className="gx-heat-legend-dot" style={{ background: heatBg(level) }} />
+          ))}
+          <span>多</span>
+        </div>
+        <span className="gx-heat-hint">悬浮查看当天题量与练习次数</span>
+      </div>
+    </div>
+  );
+});
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 export default function GrowthCenter({ onOpenAchievements, onStartPractice }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [dailyGoal, setDailyGoal] = useState(50);
-  const [hoveredHeatmapCell, setHoveredHeatmapCell] = useState(null);
   const [selectedAchievementId, setSelectedAchievementId] = useState(null);
   const [detailAchievementId, setDetailAchievementId] = useState(null);
   const { enqueueUnlocks } = useAchievementUnlock();
@@ -100,6 +151,32 @@ export default function GrowthCenter({ onOpenAchievements, onStartPractice }) {
     try { await window.openexam?.db?.setAppSetting?.('daily_goal', String(value)); } catch (e) { console.error(e); }
   };
 
+  const d = data || { streak: 0, today: { total: 0, correct: 0, duration: 0 }, heatmap: [], achievements: [], practiceStats: { accuracy: 0, totalDone: 0, correctCount: 0, wrongCount: 0 }, totalMinutes: 0, level: 1, exp: 0, maxExp: 100, levelTitle: "新手学员" };
+  const achievements = useMemo(() => normalizeAchievements(d.achievements, d), [d.achievements, d]);
+
+  const todayPct = useMemo(() => (dailyGoal > 0 ? Math.min(100, Math.round((d.today.total / dailyGoal) * 100)) : 0), [d.today.total, dailyGoal]);
+  const unlockedCnt = useMemo(() => achievements.filter(a => a.unlocked).length, [achievements]);
+  const studyDays = useMemo(() => d.heatmap.filter(h => h.count > 0).length, [d.heatmap]);
+  const expPct = useMemo(() => (d.maxExp > 0 ? Math.round((d.exp / d.maxExp) * 100) : 0), [d.exp, d.maxExp]);
+  const todayAccuracy = useMemo(() => (d.today.total > 0 ? Math.round((d.today.correct / d.today.total) * 100) : null), [d.today.total, d.today.correct]);
+
+  const overallGoals = useMemo(() => [
+    { label: "入门 · 50题", target: 50, current: d.practiceStats.totalDone },
+    { label: "进阶 · 200题", target: 200, current: d.practiceStats.totalDone },
+    { label: "熟练 · 500题", target: 500, current: d.practiceStats.totalDone },
+    { label: "专家 · 1000题", target: 1000, current: d.practiceStats.totalDone },
+  ], [d.practiceStats.totalDone]);
+
+  const achievementPreviewCount = 6;
+  const visibleAchievements = useMemo(() => achievements.slice(0, achievementPreviewCount), [achievements]);
+  const remainingAchievements = useMemo(() => Math.max(0, achievements.length - achievementPreviewCount), [achievements.length]);
+  const selectedAchievement = useMemo(() => achievements.find(a => a.id === selectedAchievementId)
+    || achievements.find(a => a.unlocked)
+    || achievements[0]
+    || null, [achievements, selectedAchievementId]);
+  const detailAchievement = useMemo(() => achievements.find(a => a.id === detailAchievementId) || null, [achievements, detailAchievementId]);
+
+  // 所有 Hook 之后再做 loading 早返回，避免不同渲染间 Hook 调用顺序不一致（Rules of Hooks）
   if (loading) return (
     <section className="main-panel" style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, color: "var(--muted)" }}>
@@ -111,273 +188,158 @@ export default function GrowthCenter({ onOpenAchievements, onStartPractice }) {
     </section>
   );
 
-  const d = data || { streak: 0, today: { total: 0, correct: 0, duration: 0 }, heatmap: [], achievements: [], practiceStats: { accuracy: 0, totalDone: 0, correctCount: 0, wrongCount: 0 }, totalMinutes: 0, level: 1, exp: 0, maxExp: 100, levelTitle: "新手学员" };
-  const achievements = normalizeAchievements(d.achievements, d);
-
-  const todayPct    = dailyGoal > 0 ? Math.min(100, Math.round((d.today.total / dailyGoal) * 100)) : 0;
-  const unlockedCnt = achievements.filter(a => a.unlocked).length;
-  const studyDays   = d.heatmap.filter(h => h.count > 0).length;
-  const expPct      = d.maxExp > 0 ? Math.round((d.exp / d.maxExp) * 100) : 0;
-  const todayAccuracy = d.today.total > 0 ? Math.round((d.today.correct / d.today.total) * 100) : null;
-
-  const overallGoals = [
-    { label: "入门 · 50题", target: 50, current: d.practiceStats.totalDone },
-    { label: "进阶 · 200题", target: 200, current: d.practiceStats.totalDone },
-    { label: "熟练 · 500题", target: 500, current: d.practiceStats.totalDone },
-    { label: "专家 · 1000题", target: 1000, current: d.practiceStats.totalDone },
-  ];
-
-  const fallbackHeatmapCell = d.heatmap[d.heatmap.length - 1] || { date: "", count: 0, sessions: 0, level: 0 };
-  const activeHeatmapCell = hoveredHeatmapCell?.date ? hoveredHeatmapCell : fallbackHeatmapCell;
-  const heatmapSummary = getHeatmapSummary(activeHeatmapCell);
-  const achievementPreviewCount = 6;
-  const visibleAchievements = achievements.slice(0, achievementPreviewCount);
-  const remainingAchievements = Math.max(0, achievements.length - achievementPreviewCount);
-  const selectedAchievement = achievements.find(a => a.id === selectedAchievementId)
-    || achievements.find(a => a.unlocked)
-    || achievements[0]
-    || null;
-  const detailAchievement = achievements.find(a => a.id === detailAchievementId) || null;
-
   return (
-    <section className="main-panel" style={{ padding: 0, display: "flex", flexDirection: "column", overflow: "hidden", height: "100%", boxSizing: "border-box" }}>
+    <section className="main-panel gx-page">
 
-      {/* ── PAGE HEADER ── */}
-      <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "13px 22px 11px", borderBottom: "1px solid var(--line)", flexShrink: 0 }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-          <div style={{ fontSize: 11, color: "var(--muted)" }}>我的 › 成长中心</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <h2 style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.3px", margin: 0 }}>我的成长</h2>
+      {/* ── 手账封面式页头：左侧标题文案 + 右侧完整插画相纸 ── */}
+      <header className="gx-hero">
+        <div className="gx-hero-copy">
+          <span className="gx-eyebrow">我的 › 成长中心</span>
+          <div className="gx-title-row">
+            <h2 className="gx-title">我的成长</h2>
+          </div>
+          <p className="gx-sub">把每天的练习攒成一页页成长手账，慢慢就成了了不起的样子。</p>
+          <div className="gx-hero-tags">
+            <span className="gx-hero-tag"><i className="is-green" />Lv.{d.level} · {d.levelTitle}</span>
+            <span className="gx-hero-tag"><i className="is-butter" />{d.streak > 0 ? `连续学习 ${d.streak} 天` : "今天开始攒手账"}</span>
+            <span className="gx-hero-tag"><i className="is-sky" />成就 {unlockedCnt}/{achievements.length}</span>
           </div>
         </div>
-
-        <div style={{ display: "flex", gap: 18 }}>
-          {[
-            { label: "连续签到", val: `${d.streak}天`, color: d.streak >= 7 ? "var(--warning)" : "var(--accent)" },
-            { label: "今日目标", val: `${todayPct}%`, color: todayPct >= 100 ? "var(--success)" : "var(--accent)" },
-            { label: "正确率",   val: `${d.practiceStats.accuracy}%`, color: d.practiceStats.accuracy >= 80 ? "var(--success)" : d.practiceStats.accuracy >= 60 ? "var(--warning)" : "var(--text)" },
-          ].map(p => (
-            <div key={p.label} style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
-              <span style={{ fontSize: 10, color: "var(--muted)" }}>{p.label}</span>
-              <span style={{ fontSize: 13, fontWeight: 700, color: p.color, fontFamily: "monospace" }}>{p.val}</span>
-            </div>
-          ))}
-        </div>
+        <figure className="gx-hero-art">
+          <span className="gx-hero-tape gx-hero-tape--l" aria-hidden="true" />
+          <span className="gx-hero-tape gx-hero-tape--r" aria-hidden="true" />
+          <div className="gx-hero-print">
+            <img src={growthHeader} alt="" aria-hidden="true" draggable="false" />
+          </div>
+          <figcaption>一起把每一天，攒成喜欢的样子。</figcaption>
+        </figure>
       </header>
 
       {/* ── BODY: left sidebar + right panels ── */}
-      <div style={{ flex: 1, overflow: "hidden", display: "flex", minHeight: 0 }}>
+      <div className="gx-body">
 
         {/* LEFT SIDEBAR — Level, XP, daily stats */}
-        <aside style={{ width: 210, flexShrink: 0, borderRight: "1px solid var(--line)", overflow: "auto", padding: "16px 16px 20px" }}>
+        <aside className="gx-side">
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "0 0 16px", borderBottom: "1px solid var(--line)", marginBottom: 16 }}>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-              <span style={{ fontSize: 28, fontWeight: 800, letterSpacing: "-0.6px", color: "var(--accent)", fontFamily: "monospace" }}>{d.level}</span>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>Lv.{d.level}</div>
-                <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>{d.levelTitle}</div>
+          {/* Level card */}
+          <div className="gx-card gx-level-card is-taped">
+            <div className="gx-level-top">
+              <div className="gx-level-badge">{d.level}</div>
+              <div className="gx-level-meta">
+                <div className="gx-level-title">Lv.{d.level} · {d.levelTitle}</div>
+                <div className="gx-level-sub">再攒 {Math.max(0, d.maxExp - d.exp)} 经验升级</div>
               </div>
             </div>
-            <div style={{ width: "100%" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "var(--muted)", marginBottom: 4 }}>
-                <span>EXP</span>
-                <span style={{ fontFamily: "monospace" }}>{d.exp}/{d.maxExp}</span>
+            <div className="gx-exp">
+              <div className="gx-exp-bar">
+                <div className="gx-exp-fill" style={{ width: `${expPct}%` }} />
               </div>
-              <div style={{ height: 3, borderRadius: 2, background: "var(--line)", overflow: "hidden" }}>
-                <div style={{ width: `${expPct}%`, height: "100%", background: "var(--accent)", borderRadius: 2, transition: "width 0.8s ease" }} />
+              <div className="gx-exp-row">
+                <span>EXP</span>
+                <span>{d.exp}/{d.maxExp}</span>
               </div>
             </div>
           </div>
 
           {/* Today's data */}
-          <div style={{ marginBottom: 16 }}>
+          <div className="gx-card">
             <SectionHead icon={ICONS.clock} title="今日数据" color="var(--info)" />
-            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginTop: 8 }}>
+            <div className="gx-rows">
               {[
-                { label: "做题量", val: d.today.total, unit: "道", icon: ICONS.book,    color: "var(--accent)" },
+                { label: "做题量", val: d.today.total, unit: "道", icon: ICONS.book,    color: "var(--accent-strong)" },
                 { label: "正确率", val: todayAccuracy !== null ? todayAccuracy + "%" : "--", unit: "", icon: ICONS.correct, color: "var(--success)" },
                 { label: "学习时长", val: d.today.duration, unit: "分钟", icon: ICONS.clock,  color: "var(--warning)" },
-              ].map((row, i, arr) => (
-                <div key={row.label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0", borderBottom: i < arr.length - 1 ? "1px dashed var(--line)" : "none" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              ].map((row) => (
+                <div key={row.label} className="gx-row">
+                  <div className="gx-row-label">
                     <Ico d={row.icon} size={12} col={row.color} sw={2} />
-                    <span style={{ fontSize: 11, color: "var(--muted)" }}>{row.label}</span>
+                    <span>{row.label}</span>
                   </div>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: row.color, fontFamily: "monospace" }}>
-                    {row.val}<span style={{ fontSize: 9, fontWeight: 400, color: "var(--muted)", fontFamily: "sans-serif", marginLeft: 1 }}>{row.unit}</span>
+                  <span className="gx-row-val" style={{ color: row.color }}>
+                    {row.val}<span className="gx-row-unit">{row.unit}</span>
                   </span>
                 </div>
               ))}
             </div>
 
             {/* Today progress bar */}
-            <div style={{ marginTop: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--muted)", marginBottom: 4 }}>
+            <div className="gx-goal">
+              <div className="gx-goal-head">
                 <span>今日目标</span>
-                <span style={{ color: todayPct >= 100 ? "var(--success)" : "var(--accent)", fontWeight: 600 }}>
+                <span style={{ color: todayPct >= 100 ? "var(--success)" : "var(--accent-strong)", fontWeight: 700 }}>
                   {d.today.total}/{dailyGoal}
                   {todayPct >= 100 && " ✓"}
                 </span>
               </div>
-              <button type="button" onClick={() => onStartPractice?.()} style={{ width: "100%", height: 4, borderRadius: 4, background: "var(--neutral-soft-bg)", overflow: "hidden", border: "none", padding: 0, cursor: "pointer" }} title="去刷题">
-                <div style={{ width: `${todayPct}%`, height: "100%", borderRadius: 4, background: todayPct >= 100 ? "var(--success)" : "var(--accent)", transition: "width 0.8s ease" }} />
+              <button type="button" onClick={() => onStartPractice?.()} className="gx-goal-bar" title="去刷题">
+                <div className="gx-goal-fill" style={{ width: `${todayPct}%`, background: todayPct >= 100 ? "var(--success)" : "var(--accent)" }} />
               </button>
-              <div style={{ display: "flex", gap: 10, marginTop: 8, flexWrap: "wrap" }}>
+              <div className="gx-goal-chips">
                 {[30, 50, 80, 100].map((n) => (
-                  <button key={n} type="button" onClick={() => updateDailyGoal(n)} style={{ padding: "2px 0", border: "none", borderBottom: dailyGoal === n ? "1px solid var(--accent)" : "1px solid transparent", background: "transparent", color: dailyGoal === n ? "var(--accent)" : "var(--muted)", fontSize: 10, fontWeight: 700, cursor: "pointer" }}>{n}题</button>
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => updateDailyGoal(n)}
+                    className={`gx-goal-chip${dailyGoal === n ? " is-active" : ""}`}
+                  >{n}题</button>
                 ))}
               </div>
             </div>
           </div>
 
           {/* Cumulative stats */}
-          <div style={{ marginBottom: 16 }}>
+          <div className="gx-card">
             <SectionHead icon={ICONS.chart} title="累计数据" color="var(--success)" />
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0, marginTop: 10, borderTop: "1px solid var(--line)" }}>
+            <div className="gx-cum-grid">
               {[
-                { label: "累计做题", val: d.practiceStats.totalDone, color: "var(--accent)", icon: ICONS.book },
+                { label: "累计做题", val: d.practiceStats.totalDone, color: "var(--accent-strong)", icon: ICONS.book },
                 { label: "正确解答", val: d.practiceStats.correctCount || 0, color: "var(--success)", icon: ICONS.correct },
                 { label: "错误累计", val: d.practiceStats.wrongCount  || 0, color: "var(--danger)", icon: ICONS.wrong },
                 { label: "学习天数", val: studyDays, color: "var(--warning)", icon: ICONS.days },
-              ].map((item, index) => (
-                <div key={item.label} style={{ display: "flex", flexDirection: "column", gap: 5, padding: "10px 8px 10px 0", borderBottom: index < 2 ? "1px solid var(--line)" : "none", borderRight: index % 2 === 0 ? "1px solid var(--line)" : "none" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              ].map((item) => (
+                <div key={item.label} className="gx-cum">
+                  <div className="gx-cum-label">
                     <Ico d={item.icon} size={11} col={item.color} sw={2} />
-                    <span style={{ fontSize: 9, color: "var(--muted)", fontWeight: 500 }}>{item.label}</span>
+                    <span>{item.label}</span>
                   </div>
-                  <span style={{ fontSize: 16, fontWeight: 700, color: item.color, fontFamily: "monospace", lineHeight: 1 }}>{item.val.toLocaleString()}</span>
+                  <span className="gx-cum-val" style={{ color: item.color }}>{item.val.toLocaleString()}</span>
                 </div>
               ))}
             </div>
           </div>
-
-          {/* AI suggestion */}
-          <div style={{ borderTop: "1px solid var(--line)", borderBottom: "1px solid var(--line)", padding: "12px 0" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 7 }}>
-              <Ico d={ICONS.ai} size={11} col="var(--accent)" sw={2} />
-              <span style={{ fontSize: 11, fontWeight: 600, color: "var(--accent)" }}>AI 建议</span>
-            </div>
-            <p style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.65, margin: 0 }}>
-              {d.practiceStats.totalDone > 0
-                ? (d.practiceStats.accuracy < 60
-                    ? "建议重点复习错题，强化薄弱知识点。"
-                    : d.practiceStats.accuracy < 80
-                    ? "状态良好，可适当提升练习难度。"
-                    : "成绩优秀！建议挑战整套试卷。")
-                : "开始刷题后，AI 将自动生成专属提升计划。"}
-            </p>
-            <button type="button" onClick={() => onStartPractice?.()} style={{ marginTop: 10, padding: "0", border: "none", background: "transparent", color: "var(--accent)", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
-              去练习 →
-            </button>
-          </div>
         </aside>
 
         {/* RIGHT: heatmap + achievements + goals */}
-        <div style={{ flex: 1, overflow: "auto", padding: "16px 22px 22px" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 22 }}>
+        <div className="gx-main">
+          <div className="gx-main-grid">
 
             {/* col 1 — heatmap + stage goals */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <div className="gx-col">
 
               {/* Heatmap */}
-              <div>
+              <div className="gx-card">
                 <SectionHead icon={ICONS.days} title="学习日历" color="var(--info)"
-                  right={<span style={{ fontSize: 10, color: "var(--muted)" }}>近 90 天</span>} />
-                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 12,
-                    padding: "8px 0",
-                    borderRadius: 0,
-                    borderBottom: "1px solid var(--line)",
-                    background: "transparent",
-                  }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>{heatmapSummary.label}</div>
-                      <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 3 }}>{heatmapSummary.detail}</div>
-                    </div>
-                    <span style={{
-                      flexShrink: 0,
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: heatmapSummary.badgeColor,
-                      background: "transparent",
-                      borderRadius: 0,
-                      padding: 0,
-                    }}>{heatmapSummary.badge}</span>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(13, minmax(0, 1fr))", gap: 4 }}>
-                    {(d.heatmap.length > 0 ? d.heatmap.slice(0, 91) : Array.from({ length: 91 }, () => ({ date: "", count: 0, sessions: 0, level: 0 }))).map((cell, idx) => {
-                      const isActive = !!cell.date && activeHeatmapCell?.date === cell.date;
-                      return (
-                        <div
-                          key={idx}
-                          title={cell.date ? `${cell.date} · ${cell.count}题 · ${cell.sessions || 0}次练习` : ""}
-                          style={{
-                            aspectRatio: "1",
-                            borderRadius: 4,
-                            background: heatBg(cell.level),
-                            cursor: "pointer",
-                            border: isActive ? "1px solid var(--accent-border-soft)" : "1px solid rgba(148,163,184,0.14)",
-                            boxShadow: "none",
-                            transform: "none",
-                            transition: "all 0.16s ease",
-                            position: "relative",
-                            overflow: "hidden",
-                          }}
-                          onMouseEnter={() => setHoveredHeatmapCell(cell)}
-                          onMouseLeave={() => setHoveredHeatmapCell(null)}
-                        >
-                          {cell.count > 0 && (
-                            <span style={{
-                              position: "absolute",
-                              right: 2,
-                              bottom: 2,
-                              width: 4,
-                              height: 4,
-                              borderRadius: "50%",
-                              background: "var(--heatmap-dot-bg)",
-                            }} />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 10, color: "var(--muted)" }}>
-                      <span>少</span>
-                      {[0, 1, 2, 3, 4].map(level => (
-                        <div key={level} style={{ width: 8, height: 8, borderRadius: 2, background: heatBg(level) }} />
-                      ))}
-                      <span>多</span>
-                    </div>
-                    <span style={{ fontSize: 10, color: "var(--muted)" }}>悬浮查看当天题量与练习次数</span>
-                  </div>
-                </div>
+                  right={<span className="gx-sec-note">近 90 天</span>} />
+                <HeatmapGrid heatmap={d.heatmap} />
               </div>
 
               {/* Stage goals */}
-              <div>
+              <div className="gx-card">
                 <SectionHead icon={ICONS.target} title="阶段目标" color="var(--warning)" />
-                <div style={{ display: "flex", flexDirection: "column", gap: 11, marginTop: 10 }}>
+                <div className="gx-goals">
                   {overallGoals.map(goal => {
                     const pct  = goal.current >= goal.target ? 100 : goal.current > 0 ? Math.round((goal.current / goal.target) * 100) : 0;
                     const done = goal.current >= goal.target;
                     return (
-                      <div key={goal.label} onClick={() => onStartPractice?.()} style={{ cursor: onStartPractice ? "pointer" : "default" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 4, fontSize: 11 }}>
-                          <span style={{ color: done ? "var(--accent)" : "var(--text)", fontWeight: done ? 600 : 400 }}>{goal.label}</span>
-                          <span style={{ color: done ? "var(--success)" : "var(--muted)", fontWeight: done ? 700 : 400, fontFamily: "monospace", fontSize: 10 }}>
+                      <div key={goal.label} className="gx-goalitem" onClick={() => onStartPractice?.()} style={{ cursor: onStartPractice ? "pointer" : "default" }}>
+                        <div className="gx-goalitem-head">
+                          <span className={`gx-goalitem-label${done ? " done" : ""}`}>{goal.label}</span>
+                          <span className="gx-goalitem-pct" style={{ color: done ? "var(--success)" : "var(--muted)", fontWeight: done ? 700 : 400 }}>
                             {done ? "✓ 完成" : `${pct}%`}
                           </span>
                         </div>
-                        <div style={{ height: 4, borderRadius: 4, background: "var(--neutral-soft-bg)", overflow: "hidden" }}>
-                          <div style={{ width: `${pct}%`, height: "100%", background: done ? "var(--success)" : "var(--accent)", borderRadius: 4, transition: "width 0.8s ease" }} />
+                        <div className="gx-goalitem-bar">
+                          <div className="gx-goalitem-fill" style={{ width: `${pct}%`, background: done ? "var(--success)" : "var(--accent)" }} />
                         </div>
                       </div>
                     );
@@ -387,54 +349,42 @@ export default function GrowthCenter({ onOpenAchievements, onStartPractice }) {
             </div>
 
             {/* col 2 — achievements */}
-            <div>
-              <SectionHead icon={ICONS.trophy} title="成就展柜" color="var(--warning)"
-                right={<span style={{ fontSize: 10, color: "var(--accent)", fontWeight: 600 }}>{unlockedCnt}/{achievements.length} 已解锁</span>} />
-              <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
+            <div className="gx-col">
+              <div className="gx-card">
+                <SectionHead icon={ICONS.trophy} title="成就展柜" color="var(--warning)"
+                  right={<span className="gx-ach-count">{unlockedCnt}/{achievements.length} 已解锁</span>} />
+
                 {selectedAchievement && (
                   <button
                     type="button"
                     onClick={() => setDetailAchievementId(selectedAchievement.id)}
-                    style={{
-                      display: "flex",
-                      gap: 10,
-                      alignItems: "center",
-                      padding: "10px 0 12px",
-                      borderBottom: "1px solid rgba(148,163,184,0.14)",
-                      width: "100%",
-                      background: "transparent",
-                      borderTop: "none",
-                      borderLeft: "none",
-                      borderRight: "none",
-                      textAlign: "left",
-                      cursor: "pointer",
-                    }}>
+                    className="gx-ach-featured"
+                  >
                     <AchievementRing achievement={selectedAchievement} size={64} compact />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 12, fontWeight: 800, color: "var(--text)" }}>{selectedAchievement.name}</span>
-                        <span style={{
-                          fontSize: 9,
-                          fontWeight: 700,
-                          color: selectedAchievement.unlocked ? "var(--success)" : "var(--muted)",
-                          background: selectedAchievement.unlocked ? "var(--success-soft)" : "var(--neutral-soft-bg)",
-                          borderRadius: 999,
-                          padding: "2px 6px",
-                        }}>{selectedAchievement.unlocked ? "已解锁" : "待解锁"}</span>
+                    <div className="gx-ach-featured-copy">
+                      <div className="gx-ach-name">
+                        <span>{selectedAchievement.name}</span>
+                        <span
+                          className="gx-ach-badge"
+                          style={{
+                            color: selectedAchievement.unlocked ? "var(--success)" : "var(--muted)",
+                            background: selectedAchievement.unlocked ? "var(--success-soft)" : "var(--neutral-soft-bg)",
+                          }}
+                        >{selectedAchievement.unlocked ? "已解锁" : "待解锁"}</span>
                         {selectedAchievement.tier && (() => {
                           const tierStyle = getAchievementTierStyle(selectedAchievement.tier);
                           return (
-                            <span style={{ fontSize: 9, color: tierStyle.color, background: tierStyle.bg, border: `1px solid ${tierStyle.border}`, borderRadius: 999, padding: "2px 6px", fontWeight: 700 }}>{tierStyle.label}</span>
+                            <span className="gx-ach-badge" style={{ color: tierStyle.color, background: tierStyle.bg, border: `1px solid ${tierStyle.border}` }}>{tierStyle.label}</span>
                           );
                         })()}
                       </div>
-                      <div style={{ fontSize: 10, color: "var(--muted)", lineHeight: 1.55, marginTop: 4 }}>{selectedAchievement.desc}</div>
-                      <div style={{ fontSize: 10, color: selectedAchievement.unlocked ? "var(--success)" : "var(--accent)", marginTop: 5, fontWeight: 700 }}>{selectedAchievement.progressText}</div>
+                      <div className="gx-ach-desc">{selectedAchievement.desc}</div>
+                      <div className="gx-ach-prog" style={{ color: selectedAchievement.unlocked ? "var(--success)" : "var(--accent-strong)" }}>{selectedAchievement.progressText}</div>
                     </div>
                   </button>
                 )}
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }} className="ach-tile-grid">
+                <div className="gx-ach-tiles ach-tile-grid">
                   {visibleAchievements.map((ach, index) => {
                     const isSelected = selectedAchievement?.id === ach.id;
                     return (
@@ -451,30 +401,33 @@ export default function GrowthCenter({ onOpenAchievements, onStartPractice }) {
                   })}
 
                   {achievements.length === 0 && (
-                    <div style={{ gridColumn: "1 / -1", padding: "30px 0", textAlign: "center", color: "var(--muted)", fontSize: 11, opacity: 0.5 }}>
-                      完成练习后成就将自动解锁
-                    </div>
+                    <div className="gx-ach-empty">完成练习后成就将自动解锁</div>
                   )}
                 </div>
 
                 {remainingAchievements > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenAchievements?.()}
-                    style={{
-                      height: 36,
-                      borderRadius: 10,
-                      border: "1px solid var(--accent-border-soft)",
-                      background: "var(--accent-soft-bg)",
-                      color: "var(--accent)",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
+                  <button type="button" onClick={() => onOpenAchievements?.()} className="gx-ach-more">
                     查看全部成就 · 还有 {remainingAchievements} 项
                   </button>
                 )}
+              </div>
+
+              {/* AI suggestion：放在成就展柜下方，让三列高度更均衡 */}
+              <div className="gx-card gx-ai-card">
+                <div className="gx-ai-head">
+                  <Ico d={ICONS.ai} size={12} col="var(--accent-strong)" sw={2} />
+                  <span>AI 建议</span>
+                </div>
+                <p className="gx-ai-text">
+                  {d.practiceStats.totalDone > 0
+                    ? (d.practiceStats.accuracy < 60
+                        ? "建议重点复习错题，强化薄弱知识点。"
+                        : d.practiceStats.accuracy < 80
+                        ? "状态良好，可适当提升练习难度。"
+                        : "成绩优秀！建议挑战整套试卷。")
+                    : "开始刷题后，AI 将自动生成专属提升计划。"}
+                </p>
+                <button type="button" onClick={() => onStartPractice?.()} className="gx-link-btn">去练习 →</button>
               </div>
             </div>
 

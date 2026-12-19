@@ -65,6 +65,8 @@ function prune(items) {
 
 const KIND_LABELS = {
   'writing-template': '写作模板',
+  'paper': '真题卷',
+  'paper-sentence': '长难句',
   'legacy-tables': '旧库空表',
   'plugin-tombstone': '插件删除记录',
 };

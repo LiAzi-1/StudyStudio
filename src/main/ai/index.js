@@ -694,6 +694,25 @@ async function createOpenAITextResponseStream(client, model, apiFormat, { instru
       }
     }
   }
+  if (!text.trim()) {
+    // 推理模型（如 deepseek 等）可能把 token 预算耗在 reasoning_content 上，
+    // 导致流式 content 为空（finish_reason=length）。这里与 createOpenAITextResponse 的非流式
+    // 路径保持一致：加大预算非流式重试一次，避免前端报“模型没有返回内容”。
+    try {
+      const retryTokens = Math.min(32000, Math.max(maxOutputTokens * 2, 16000));
+      const retry = await client.chat.completions.create(
+        buildOpenAICompletionPayload(model, instructions, messages, retryTokens),
+        signal ? { signal } : undefined,
+      );
+      const retryText = extractResponseText(retry).trim();
+      if (retryText) {
+        emit(retryText);
+        return retryText;
+      }
+    } catch (retryError) {
+      // 重试失败则忽略，外层按既有逻辑处理空结果
+    }
+  }
   return text;
 }
 
@@ -1496,6 +1515,8 @@ const EXAM_TRACK_NAMES = {
 
 const FOCUS_NAMES = {
   standard: '通用组卷',
+  past_paper: '历年真题',
+  weakness: '薄弱考点',
   idiom: '成语练习',
   current_affairs: '时政热点',
   computer: '计算机基础',
@@ -1528,6 +1549,12 @@ function getFocusLabel(config = {}) {
 }
 
 function getFocusDirective(config = {}) {
+  if (config?.focus === 'past_paper') {
+    return '尽量贴近历年真题的题型分布与难度风格，题干规范、贴近真实考试。';
+  }
+  if (config?.focus === 'weakness') {
+    return '聚焦高频易错点与薄弱知识点，设置具有区分度的题目。';
+  }
   if (config?.focus === 'idiom') {
     return '重点出成语辨析、近义词辨析、词语搭配与语境判断题，优先言语题型。';
   }
@@ -1587,9 +1614,251 @@ function buildEnglishBankDirective(config = {}, cards = []) {
   return `- 词库出题：本次题目必须基于「英语词库」中的下列词汇命题，尽量让这些词成为正确答案（词库共 ${cards.length} 词，优先覆盖以下词汇）:\n  ${wordList}\n- 题型约束: ${ENGLISH_Q_TYPES[qType]}\n- 这些题目的 category 固定为 "english"，subCategory 填 "wordbank-${qType}"`;
 }
 
+/**
+ * 收集出题参考资料：教材（主教材 + 补充资料）、知识点总结、错题、题库样题。
+ * - 仅单科模式可用；混合组卷跨多个科目，无法定位单一参考资料，直接返回空串。
+ * - 每一类来源都用独立 try/catch 包裹，任一来源失败只告警跳过，绝不影响出题。
+ * - 各来源限量拼接，避免提示词 token 爆炸。
+ */
+function buildReferenceContext(config = {}) {
+  // 混合组卷无单一科目，无法确定参考资料，直接跳过
+  if (config?.mode === 'mixed') return '';
+
+  const PRESET_CATEGORY_KEYS = new Set(['math', 'english', 'politics', 'major']);
+  const rawSubjectId = String(config?.subjectId || '').trim();
+  const rawCategory = String(config?.category || '').trim();
+
+  let subjectId = '';
+  let categoryKey = '';
+
+  // 确定考察范围：用 subjectId 解析（预置科目带 categoryKey，自建科目无 categoryKey）
+  try {
+    const subjectManager = require('../subjectManager.js');
+    if (rawSubjectId) {
+      const subject = subjectManager.getSubject(rawSubjectId);
+      if (subject && subject.id) {
+        subjectId = String(subject.id);
+        categoryKey = String(subject.categoryKey || '');
+      } else {
+        // 有 subjectId 但查不到科目记录：仍按自建科目处理
+        subjectId = rawSubjectId;
+      }
+    }
+    // 未提供 subjectId 但给了预置类别：反查预置科目的 id
+    if (!subjectId && PRESET_CATEGORY_KEYS.has(rawCategory)) {
+      const list = subjectManager.getSubjects() || [];
+      const matched = list.find((item) => String(item.categoryKey || '') === rawCategory);
+      if (matched && matched.id) subjectId = String(matched.id);
+      if (!categoryKey) categoryKey = rawCategory;
+    }
+  } catch (error) {
+    console.warn('[AI] 参考资料-科目信息解析失败，跳过:', error?.message || error);
+  }
+  if (!categoryKey && PRESET_CATEGORY_KEYS.has(rawCategory)) categoryKey = rawCategory;
+
+  // 既无 subjectId 也无 categoryKey：无法定位任何参考资料
+  if (!subjectId && !categoryKey) return '';
+
+  const sections = [];
+
+  // 1) 教材节选（主教材 + 补充资料），≤ 约 5000 字
+  try {
+    if (subjectId) {
+      const materialContext = require('../materialContext.js');
+      const query = String(config?.subjectName || config?.customPrompt || '').trim();
+      const ctx = materialContext.buildMaterialContext(subjectId, query, {
+        primaryBudget: 3200,
+        supplementBudget: 1800,
+      });
+      let text = String(ctx?.text || '').trim();
+      if (text) {
+        if (text.length > 5000) text = `${text.slice(0, 5000)}…`;
+        sections.push(`### 【教材节选】\n${text}`);
+      }
+    }
+  } catch (error) {
+    console.warn('[AI] 参考资料-教材读取失败，跳过:', error?.message || error);
+  }
+
+  // 2) 知识点总结，≤ 约 1500 字
+  try {
+    if (subjectId) {
+      const database = require('../database.js');
+      if (typeof database.getSubjectKnowledgeContent === 'function') {
+        let knowledge = String(database.getSubjectKnowledgeContent(subjectId) || '').trim();
+        if (knowledge) {
+          if (knowledge.length > 1500) knowledge = `${knowledge.slice(0, 1500)}…`;
+          sections.push(`### 【知识点】\n${knowledge}`);
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('[AI] 参考资料-知识点读取失败，跳过:', error?.message || error);
+  }
+
+  // 3) 错题参考：≤ 8 条，仅题干 + 答案 + 简要解析
+  try {
+    const database = require('../database.js');
+    const db = typeof database.getDatabase === 'function' ? database.getDatabase() : null;
+    let rows = [];
+    if (db) {
+      if (categoryKey) {
+        rows = db.prepare(`
+          SELECT q_content AS content, q_answer AS answer, q_analysis AS analysis
+          FROM wrong_questions
+          WHERE q_category = ?
+          ORDER BY COALESCE(added_at, '') DESC
+          LIMIT 8
+        `).all(categoryKey);
+      } else if (subjectId) {
+        rows = db.prepare(`
+          SELECT wq.q_content AS content, wq.q_answer AS answer, wq.q_analysis AS analysis
+          FROM wrong_questions wq
+          JOIN papers p ON wq.paper_id = p.id
+          WHERE p.subject_id = ?
+          ORDER BY COALESCE(wq.added_at, '') DESC
+          LIMIT 8
+        `).all(subjectId);
+      }
+    } else if (typeof database.getWrongQuestions === 'function' && categoryKey) {
+      const list = database.getWrongQuestions({ category: categoryKey, limit: 8 }) || [];
+      rows = list.map((item) => ({ content: item.content, answer: item.answer, analysis: item.analysis }));
+    }
+    const items = rows
+      .map((row) => {
+        const content = String(row?.content || '').trim();
+        if (!content) return '';
+        const answer = String(row?.answer || '').trim();
+        const analysis = String(row?.analysis || '').trim();
+        const shortContent = content.length > 300 ? `${content.slice(0, 300)}…` : content;
+        let line = `- 题干：${shortContent}`;
+        if (answer) line += `\n  答案：${answer}`;
+        if (analysis) line += `\n  解析：${analysis.length > 120 ? `${analysis.slice(0, 120)}…` : analysis}`;
+        return line;
+      })
+      .filter(Boolean)
+      .slice(0, 8);
+    if (items.length) sections.push(`### 【错题参考】\n${items.join('\n')}`);
+  } catch (error) {
+    console.warn('[AI] 参考资料-错题读取失败，跳过:', error?.message || error);
+  }
+
+  // 4) 题库样题：≤ 10 条，仅题干 + 答案
+  try {
+    const database = require('../database.js');
+    const db = typeof database.getDatabase === 'function' ? database.getDatabase() : null;
+    let rows = [];
+    if (db) {
+      if (categoryKey) {
+        rows = db.prepare(`
+          SELECT content AS content, answer AS answer
+          FROM questions
+          WHERE category = ?
+          ORDER BY RANDOM()
+          LIMIT 10
+        `).all(categoryKey);
+      } else if (subjectId) {
+        rows = db.prepare(`
+          SELECT q.content AS content, q.answer AS answer
+          FROM questions q
+          JOIN papers p ON q.paper_id = p.id
+          WHERE p.subject_id = ?
+          ORDER BY RANDOM()
+          LIMIT 10
+        `).all(subjectId);
+      }
+    } else if (typeof database.getQuestionsByCategory === 'function') {
+      const key = categoryKey || (subjectId ? `subject:${subjectId}` : '');
+      if (key) {
+        const list = database.getQuestionsByCategory(key, 'all', 10, false) || [];
+        rows = list.map((item) => ({ content: item.content, answer: item.answer }));
+      }
+    }
+    const items = rows
+      .map((row) => {
+        const content = String(row?.content || '').trim();
+        if (!content) return '';
+        const answer = String(row?.answer || '').trim();
+        const shortContent = content.length > 300 ? `${content.slice(0, 300)}…` : content;
+        let line = `- 题干：${shortContent}`;
+        if (answer) line += `\n  答案：${answer}`;
+        return line;
+      })
+      .filter(Boolean)
+      .slice(0, 10);
+    if (items.length) sections.push(`### 【题库样题】\n${items.join('\n')}`);
+  } catch (error) {
+    console.warn('[AI] 参考资料-题库样题读取失败，跳过:', error?.message || error);
+  }
+
+  if (!sections.length) return '';
+
+  return `## 参考资料
+
+以下资料仅作命题参考，禁止照搬原文或原题；可改编情境与数据（如替换数值、参数、单位、条件）生成新题，答案与解析须自洽，题型/难度须符合前面的要求。
+
+${sections.join('\n\n')}`;
+}
+
+function buildArticleGeneratePrompt(config) {
+  const articleTitle = String(config?.article?.title || '外刊文章').trim();
+  const articleText = String(config?.article?.text || '').slice(0, 9000);
+  const count = Math.max(1, Number(config?.count) || 5);
+  const diffName = DIFFICULTY_NAMES[config?.difficulty] || '中等';
+  const analysisMode = config?.analysisMode === 'thinking'
+    ? 'analysis 字段使用“解题思路：...；答案依据：...”格式，控制在 120 字内'
+    : 'analysis 字段保持简要解析，控制在 80 字内';
+  return `你是大学英语六级 / 考研英语命题专家。请根据下面这篇外刊文章，按标准化考试的阅读理解命题风格出 ${count} 道四选一单项选择题。
+
+要求：
+- 文章标题: ${articleTitle}
+- 难度等级: ${diffName}
+- 考点尽量覆盖：主旨大意、细节理解、推理判断、词义/句意猜测、观点态度或篇章结构
+- 题干与选项均用英文，四个选项只有 1 个正确，干扰项要似是而非
+- answer 为正确选项字母（A/B/C/D），analysis 用中文解析并说明原文依据
+- category 固定为 "english"，subCategory 固定为 "reading"
+- 题目必须严格依据文章内容，不能引入文章之外的事实
+${config?.customPrompt ? `- 额外要求: ${config.customPrompt}` : ''}
+
+请严格按以下 JSON 格式输出，不要输出其他内容：
+{
+  "questions": [
+    {
+      "content": "题干（英文）",
+      "options": [
+        {"key": "A", "content": "选项A（英文）"},
+        {"key": "B", "content": "选项B（英文）"},
+        {"key": "C", "content": "选项C（英文）"},
+        {"key": "D", "content": "选项D（英文）"}
+      ],
+      "answer": "正确答案字母",
+      "analysis": "中文解析",
+      "difficulty": ${Number(config?.difficulty) || 3},
+      "category": "english",
+      "subCategory": "reading"
+    }
+  ]
+}
+
+注意：
+1. 每道题目必须有完整题干、4个选项、正确答案和解析
+2. ${analysisMode}
+3. 只输出 JSON，不要有其他文字
+
+文章正文：
+"""
+${articleText}
+"""`;
+}
+
 function buildGeneratePrompt(config) {
+  if (config?.article?.text) return buildArticleGeneratePrompt(config);
   const targetCategories = getTargetCategories(config);
-  const catName = targetCategories.map((key) => CATEGORY_NAMES[key] || key).join('、');
+  const catName = config?.subjectName
+    ? String(config.subjectName)
+    : (Array.isArray(config?.subjectNames) && config.subjectNames.length
+      ? config.subjectNames.join('、')
+      : targetCategories.map((key) => CATEGORY_NAMES[key] || key).join('、'));
   const diffName = DIFFICULTY_NAMES[config.difficulty] || '中等';
   const count = Math.max(1, Number(config?.count) || 10);
   const trackName = getTrackLabel(config);
@@ -1600,6 +1869,7 @@ function buildGeneratePrompt(config) {
   const englishBankDirective = config?.englishUseBank
     ? buildEnglishBankDirective(config, getEnglishBankWords(config))
     : '';
+  const referenceBlock = buildReferenceContext(config);
   const analysisMode = config?.analysisMode === 'thinking'
     ? 'analysis 字段使用“解题思路：...；答案依据：...”格式，控制在 120 字内'
     : 'analysis 字段保持简要解析，控制在 60 字内';
@@ -1622,7 +1892,7 @@ ${focusDirective ? `- 方向约束: ${focusDirective}` : ''}
 ${currentAffairsDirective ? `- 时政约束: ${currentAffairsDirective}` : ''}
 ${englishBankDirective ? `- 词库出题要求:\n${englishBankDirective}` : ''}
 ${config.customPrompt ? `- 额外要求: ${config.customPrompt}` : ''}
-
+${referenceBlock ? `\n${referenceBlock}\n` : ''}
 请严格按以下 JSON 格式输出，不要输出其他内容：
 {
   "questions": [
@@ -1869,7 +2139,7 @@ async function generatePaper(settings, config) {
       stack: String(error?.stack || '').split('\n').slice(0, 3).join(' | '),
       rawPreview,
     });
-    return { success: false, error: compactError(error) || '出卷失败', questions: [], debugId: requestId };
+    return { success: false, error: compactError(error) || '出题失败', questions: [], debugId: requestId };
   }
 }
 

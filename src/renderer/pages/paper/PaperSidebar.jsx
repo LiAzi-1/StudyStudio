@@ -1,33 +1,36 @@
 import React from "react";
 import MarkDetail from "./MarkDetail.jsx";
 import SentenceList from "./SentenceList.jsx";
+import { repairSpacing } from "../../../shared/paperSpacing.mjs";
 
-const CATEGORY_LABELS = { new: "生词", rare: "熟词僻义", writing: "写作词汇" };
+const CATEGORY_LABELS = { new: "生词", rare: "熟词僻义", writing: "写作词汇", read: "阅读标记" };
 
 export default function PaperSidebar({
   paperId,
   marks = [],
   activeMark = null,
   open = false,
+  docked = false,
   sentencesRefresh = 0,
   onSelect,
   onSaved,
   onRemoved,
   onOpenSentence,
+  onChanged,
   onStartPractice,
   onClose,
 }) {
   return (
     <>
-      {open ? <div className="tr-drawer-mask paper-side-mask" onClick={onClose} /> : null}
+      {open && !docked ? <div className="tr-drawer-mask paper-side-mask" onClick={onClose} /> : null}
       <aside
-        className={`paper-side paper-reader-side ${open ? "is-open" : ""}`}
+        className={`paper-side paper-reader-side ${open ? "is-open" : ""} ${docked ? "is-docked" : ""}`}
         role="complementary"
         aria-label="阅读侧栏"
       >
         <div className="paper-side-sec">
           <h3 className="paper-side-title">标记详情 <span>{marks.length} 个标记</span></h3>
-          <MarkDetail mark={activeMark} onSaved={onSaved} onRemoved={onRemoved} onOpenSentence={onOpenSentence} />
+          <MarkDetail mark={activeMark} onSaved={onSaved} onRemoved={onRemoved} onOpenSentence={onOpenSentence} onChanged={onChanged} />
         </div>
 
         <div className="paper-side-sec">
@@ -58,10 +61,10 @@ export default function PaperSidebar({
                   type="button"
                   className={`paper-mark-row is-${mark.category} ${activeMark?.id === mark.id ? "active" : ""}`}
                   onClick={() => onSelect?.(mark)}
-                  aria-label={`${CATEGORY_LABELS[mark.category] || "生词"}：${mark.text}${mark.cardId ? "，已入库" : ""}`}
+                  aria-label={`${CATEGORY_LABELS[mark.category] || "生词"}：${repairSpacing(mark.text)}${mark.cardId ? "，已入库" : ""}`}
                 >
                   <i />
-                  <span className="paper-mark-text">{mark.text}</span>
+                  <span className="paper-mark-text">{repairSpacing(mark.text)}</span>
                   {mark.cardId
                     ? <span className="paper-mark-linked">已入库</span>
                     : <span className="paper-mark-cat">{CATEGORY_LABELS[mark.category] || "生词"}</span>}

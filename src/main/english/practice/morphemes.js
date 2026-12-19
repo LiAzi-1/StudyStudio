@@ -1,8 +1,10 @@
 'use strict';
 /**
- * 本地词根词缀表（记忆树的“树干”）：不引入外部词典，离线可用。
+ * 本地词根词缀表（记忆树的“树干”）：改用统一的权威数据源 morphologyData.js。
  * 只取常见 CET 词缀，识别不到时由前端回退成“词块拆分”。
  */
+
+const { analyze } = require('./morphologyData.js');
 
 const PREFIXES = [
   ['re', '再次、向后'], ['pre', '在前'], ['pro', '向前'], ['sub', '在下'], ['super', '在上'],
@@ -64,47 +66,73 @@ function tokenize(text) {  return String(text || '')
     .filter(Boolean);
 }
 
-function pickHeadword(text) {
-  const tokens = tokenize(text);
-  const picked = tokens.find((word) => word.length >= 4 && !STOPWORDS.has(word))
-    || tokens.find((word) => word.length >= 3 && !STOPWORDS.has(word))
-    || tokens[0]
-    || '';
-  return picked;
+// 取「锚词」时用的轻动词 / 功能动词：本身语义弱（make/take/get…），真正的信息多在后面的
+// 名词 / 形容词上（take effect 的信息在 effect、become polarized 在 polarized）。
+const LIGHT_VERBS = new Set([
+  'make', 'take', 'get', 'give', 'keep', 'put', 'have', 'do', 'go', 'come',
+  'become', 'bring', 'hold', 'set', 'look', 'turn', 'run', 'fall', 'feel',
+  'catch', 'draw', 'play', 'pay', 'let', 'leave', 'stand', 'bear', 'call', 'find',
+]);
+// 小品词 / 介词：纯动词短语（give up / carry out / put off）里，这些词之前的是真正的动词。
+const PARTICLES = new Set([
+  'up', 'down', 'out', 'off', 'on', 'in', 'over', 'away', 'back', 'through',
+  'about', 'around', 'round', 'by', 'for', 'to', 'into', 'at', 'with', 'upon',
+  'along', 'across', 'apart', 'aside', 'forward', 'ahead', 'behind', 'after',
+  'before', 'against', 'between', 'during', 'without', 'within', 'from', 'of',
+]);
+
+/** 轻量词性猜测（仅供挑锚词打分，不追求精确）。 */
+function posHint(word) {
+  const w = String(word || '').toLowerCase();
+  if (w.length < 3) return '';
+  if (/(tion|sion|ment|ness|ity|ance|ence|ism|ship|hood|ure|er|or|ist|ian)$/.test(w)) return 'n';
+  if (/(able|ible|ive|ous|ful|less|ical|ic|al|ary|ory|ant|ent|ish|like)$/.test(w)) return 'adj';
+  if (/(ize|ise|ify|ate|en)$/.test(w)) return 'v';
+  if (/ly$/.test(w)) return 'adv';
+  if (/(ing|ed)$/.test(w)) return 'v';
+  return '';
 }
 
 /**
- * 分析单个词：优先找词根，其次前后缀。
- * @returns {{word:string, prefix?:{text:string,meaning:string}, root?:{text:string,meaning:string}, suffix?:{text:string,meaning:string}}|null}
+ * 从词组里挑一个「锚词」——记忆树的词族 / 词根都以它为锚。
+ * 单个单词直接返回自身；词组则跳过轻动词，优先取名词 / 形容词等实义词，
+ * 并参考长度与靠后位置（英语名词中心语常在偏后）；纯动词短语保留其动词。
+ */
+function pickHeadword(text) {
+  const tokens = tokenize(text);
+  if (!tokens.length) return '';
+  if (tokens.length === 1) return tokens[0];
+  const content = tokens.filter((word) => !STOPWORDS.has(word));
+  const pool = content.length ? content : tokens;
+
+  // 纯动词短语：首个实义词 + 后面全是小品词（give up / carry out / put off）→ 保留动词
+  if (pool.length > 1 && pool.slice(1).every((word) => PARTICLES.has(word))) {
+    return pool[0];
+  }
+
+  // 否则挑信息量最大的实义词：轻动词降权，名词 > 形容词/副词 > 动词，长度与靠后略微加权
+  let best = pool[0];
+  let bestScore = -Infinity;
+  pool.forEach((word, index) => {
+    let score = 0;
+    if (LIGHT_VERBS.has(word)) score -= 4;
+    const p = posHint(word);
+    if (p === 'n') score += 3;
+    else if (p === 'adj' || p === 'adv') score += 2;
+    else if (p === 'v') score += 1;
+    if (word.length >= 5) score += 1;
+    score += index * 0.1;
+    if (score > bestScore) { bestScore = score; best = word; }
+  });
+  return best;
+}
+
+/**
+ * 分析单个词：走统一数据源（词典式标准切分 + 高置信度词缀匹配，匹配不到返回 null）。
+ * @returns {{word:string, prefix?:{text,meaning}, root?:{text,meaning}, suffix?:{text,meaning}}|null}
  */
 function analyzeWord(word) {
-  const target = String(word || '').toLowerCase().replace(/[^a-z]/g, '');
-  if (target.length < 4) return null;
-
-  const suffix = SORTED_SUFFIXES
-    .find(([text]) => target.endsWith(text) && target.length - text.length >= 4);
-  const prefix = SORTED_PREFIXES
-    .find(([text]) => target.startsWith(text) && target.length - text.length >= 4);
-
-  const start = prefix ? prefix[0].length : 0;
-  const end = suffix ? target.length - suffix[0].length : target.length;
-  const middle = target.slice(start, end);
-  // 词根必须落在词干首尾，或者占词干大半，否则只是巧合撞上（dopamine 里的 min ≠ 「小」）
-  const root = middle.length >= 3
-    ? SORTED_ROOTS.find(([text]) => {
-      const at = middle.indexOf(text);
-      if (at < 0) return false;
-      return at === 0 || at + text.length === middle.length || text.length / middle.length >= 0.6;
-    })
-    : null;
-
-  if (!root && !(prefix && suffix)) return null;
-  return {
-    word: target,
-    prefix: prefix ? { text: prefix[0], meaning: prefix[1] } : undefined,
-    root: root ? { text: root[0], meaning: root[1] } : undefined,
-    suffix: suffix ? { text: suffix[0], meaning: suffix[1] } : undefined,
-  };
+  return analyze(word);
 }
 
 /**

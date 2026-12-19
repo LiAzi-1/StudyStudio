@@ -164,7 +164,7 @@ function createDesktopBridge({ translationReview, database, getAISettings, aiCom
   // 顶层 translation:* 原始返回（与 main.js 完全一致，不额外包裹）
   const RAW = {
     listDecks: () => requireTR().listDecks(),
-    listTags: () => requireTR().listTags(),
+    listTags: (p) => requireTR().listTags(p || {}),
     listCards: (p) => requireTR().listCards(p || {}),
     listCardsPage: (p) => requireTR().listCardsPage(p || {}),
     getQueue: (p) => requireTR().getQueue(p || {}),
@@ -175,14 +175,15 @@ function createDesktopBridge({ translationReview, database, getAISettings, aiCom
     getCategoryStats: () => requireTR().getCategoryStats(),
     setCategory: (p) => requireTR().setCardCategory(p || {}),
     setStar: (p) => requireTR().setCardStar(p || {}),
+    setMastered: (p) => requireTR().setCardMastered(p || {}),
     updateCard: (p) => requireTR().updateCard(p || {}),
     deleteCard: (p) => requireTR().deleteCard(p || {}),
+    deleteDeck: (p) => requireTR().deleteDeck(p || {}),
     reclassify: () => requireTR().reclassifyCards(),
     aiStatus: () => requireTR().aiStatus(),
     aiEnrich: (p) => requireTR().aiEnrichBatch(p?.batchId),
     candidates: (p) => requireTR().listCandidates(p || {}),
     confirmCandidates: (p) => requireTR().confirmCandidates(p || {}),
-    purgeLegacy: (p) => requireTR().purgeLegacyCards(p || {}),
     rebuild: (p) => requireTR().rebuildLibrary(p || {}),
     resetSubject: (subject) => requireTR().resetSubject(subject),
     // 「观看单词」停留位置：读写与桌面同一份共享记忆
@@ -350,6 +351,7 @@ function createDesktopBridge({ translationReview, database, getAISettings, aiCom
 
     // ---- writing（{ok，data} 包裹，与 writing/ipc 一致）----
     'writing.addWord': W((p) => writingService.addWord(p || {})),
+    'writing.addWordAuto': W((p) => writingService.addWordAuto(p || {})),
     'writing.addToDeck': W((p) => writingService.addMarkToDeck(p || {})),
     'writing.marks': W(() => writingService.listMarks()),
     'writing.removeWord': W((p) => writingService.removeWord(p || {})),
@@ -359,6 +361,8 @@ function createDesktopBridge({ translationReview, database, getAISettings, aiCom
     'writing.parseTemplate': W((p) => writingService.parseTemplateText(p || {})),
     'writing.autoImport': W((p) => writingService.autoImport(p || {})),
     'writing.extractDocx': W((p) => writingService.extractDocxText(p || {})),
+    'writing.importMaterial': W((p) => writingService.importMaterial(p || {})),
+    'writing.importCollocations': W((p) => writingService.importCollocations(p || {})),
     'writing.forceEnglishIme': W(() => ime.forceEnglishIme()),
 
     // ---- note（{items,...} 或原始，与 main.js 一致）----
@@ -463,6 +467,8 @@ function createDesktopBridge({ translationReview, database, getAISettings, aiCom
     'translationReview.quiz.resume': 'quiz:resume',
     'translationReview.quiz.recordTyping': 'quiz:recordTyping',
     'translationReview.quiz.listTyped': 'quiz:listTyped',
+    'translationReview.quiz.match': 'quiz:match',
+    'translationReview.setMastered': 'translation:setMastered',
     'analysisWindow.open': 'analysis:openWindow',
     'analysisWindow.getLaunch': 'analysis:launch',
     'analysisWindow.returnToChat': 'analysis:returnToChat',

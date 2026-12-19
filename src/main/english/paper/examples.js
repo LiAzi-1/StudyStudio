@@ -167,10 +167,18 @@ function toDto(example) {
 function list({ focusKey: key = '', cardId = '', limit = 20 } = {}) {
   const target = db();
   const size = Math.min(200, Math.max(1, Number(limit) || 20));
+  // 数据联通：例句按「单词」(focus_key) 归属，而不是按卡片。同一单词在不同词库/卡片共用同一套例句，
+  // 这样在「考研」里给某词加了例句，「四级」里同一词也能看到。只有拿不到 focus_en 时才退回按 card_id。
+  let focusKey = makeFocusKey(String(key || ''));
+  if (!focusKey && cardId) {
+    const card = target.prepare('SELECT focus_en FROM translation_cards WHERE id = ?').get(String(cardId));
+    const focus = String((card && card.focus_en) || '').trim();
+    if (focus) focusKey = makeFocusKey(focus);
+  }
   const clauses = ['e.is_deleted = 0'];
   const params = [];
-  if (key) { clauses.push('e.focus_key = ?'); params.push(String(key)); }
-  if (cardId) { clauses.push('e.card_id = ?'); params.push(String(cardId)); }
+  if (focusKey) { clauses.push('e.focus_key = ?'); params.push(focusKey); }
+  else if (cardId) { clauses.push('e.card_id = ?'); params.push(String(cardId)); }
 
   const total = target.prepare(`SELECT COUNT(*) AS n FROM paper_examples e WHERE ${clauses.join(' AND ')}`).get(...params).n;
   const rows = target.prepare(`
@@ -189,6 +197,57 @@ function list({ focusKey: key = '', cardId = '', limit = 20 } = {}) {
     total,
     truncated: total > size,
   };
+}
+
+// 例句按「单词」跨词库共享：某卡自身没有像样的例句时，取同词其它卡片/例句表里最合适的一句。
+// 用于卡片「例句」主展示区，解决「考研里加了例句，四级同词仍只显示单词」的问题。
+const SENTENCE_MIN_WORDS = 3;
+function looksLikeSentence(text) {
+  const t = String(text || '').trim();
+  if (!t || !/[A-Za-z]/.test(t)) return false;
+  const words = t.split(/\s+/).filter(Boolean);
+  return words.length >= SENTENCE_MIN_WORDS;
+}
+
+function sharedExample({ focusKey: key = '', cardId = '' } = {}) {
+  const target = db();
+  let focusKey = makeFocusKey(String(key || ''));
+  if (!focusKey && cardId) {
+    const card = target.prepare('SELECT focus_en FROM translation_cards WHERE id = ?').get(String(cardId));
+    if (card && card.focus_en) focusKey = makeFocusKey(card.focus_en);
+  }
+  if (!focusKey) return null;
+  // 1) 例句表里被标记为 primary 的例句
+  try {
+    const primary = target.prepare(`
+      SELECT text FROM paper_examples
+      WHERE focus_key = ? AND is_deleted = 0 AND is_primary = 1 AND COALESCE(text, '') <> ''
+      ORDER BY COALESCE(created_at, '') DESC LIMIT 1
+    `).get(focusKey);
+    if (primary && looksLikeSentence(primary.text)) {
+      return { text: String(primary.text).trim(), zh: '', source: 'example' };
+    }
+  } catch { /* 忽略 */ }
+  // 2) 该词「所有卡片」里挑一句最完整的作规范例句（按单词统一数据：任何词库打开都显示同一句，
+  //    不再各库各显示一张卡自己的句子，也不加“同词例句/来自某个库”之类标记）
+  try {
+    const rows = target.prepare(`
+      SELECT answer_en, prompt_zh FROM translation_cards
+      WHERE (focus_key = ? OR lemma = ?)
+        AND COALESCE(deleted_at, '') = '' AND COALESCE(answer_en, '') <> ''
+    `).all(focusKey, focusKey);
+    let best = null;
+    for (const row of rows) {
+      const text = String(row.answer_en || '').trim();
+      if (!looksLikeSentence(text)) continue;
+      // 确定性选择：取最长一句；等长时按字典序，保证各词库/多次打开结果完全一致
+      if (!best || text.length > best.text.length || (text.length === best.text.length && text < best.text)) {
+        best = { text, zh: String(row.prompt_zh || '').trim() };
+      }
+    }
+    if (best) return { ...best, source: 'card' };
+  } catch { /* 忽略 */ }
+  return null;
 }
 
 function link({ exampleId, setPrimary = true } = {}) {
@@ -305,7 +364,7 @@ function extractJson(text) {
   try { return JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
 }
 
-async function suggestAlt({ exampleId } = {}) {
+async function suggestAlt({ exampleId, requestId, settings } = {}) {
   const target = db();
   const example = target.prepare('SELECT * FROM paper_examples WHERE id = ? AND is_deleted = 0').get(String(exampleId || ''));
   if (!example) return { ok: false, code: 'E-PAPER-701', message: '例句不存在' };
@@ -332,7 +391,7 @@ async function suggestAlt({ exampleId } = {}) {
   let content = '';
   try {
     const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined;
-    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 500, fast: true, signal });
+    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 500, fast: true, signal, requestId, settings });
     if (result && result.success === false) return { ok: false, code: 'E-QUIZ-AI-002', message: result.error || 'AI 生成失败' };
     content = String((result && result.content) || '');
   } catch (error) {
@@ -355,7 +414,7 @@ async function suggestAlt({ exampleId } = {}) {
 }
 
 /** AI 为单词/短语生成一句英文例句（含中文翻译），用于录入时无现成例句的兜底。 */
-async function generateExample({ focusEn, hintZh } = {}) {
+async function generateExample({ focusEn, hintZh, requestId, settings } = {}) {
   const focus = String(focusEn || '').trim();
   if (!focus) return { ok: false, code: 'E-PAPER-710', message: '缺少单词' };
   let status = { available: false };
@@ -368,7 +427,7 @@ async function generateExample({ focusEn, hintZh } = {}) {
   let content = '';
   try {
     const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined;
-    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 400, fast: true, signal });
+    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 400, fast: true, signal, requestId, settings });
     if (result && result.success === false) return { ok: false, code: 'E-PAPER-AI-002', message: result.error || 'AI 生成失败' };
     content = String((result && result.content) || '');
   } catch (error) {
@@ -382,7 +441,7 @@ async function generateExample({ focusEn, hintZh } = {}) {
 }
 
 /** AI 判断单词分类：生词(new) / 写作词汇(writing) / 词组(phrase)。 */
-async function suggestCategory({ focusEn, hintZh } = {}) {
+async function suggestCategory({ focusEn, hintZh, requestId, settings } = {}) {
   const focus = String(focusEn || '').trim();
   if (!focus) return { ok: false, code: 'E-PAPER-720', message: '缺少单词' };
   let status = { available: false };
@@ -395,7 +454,7 @@ async function suggestCategory({ focusEn, hintZh } = {}) {
   let content = '';
   try {
     const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined;
-    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 200, fast: true, signal });
+    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 200, fast: true, signal, requestId, settings });
     if (result && result.success === false) return { ok: false, code: 'E-PAPER-AI-012', message: result.error || 'AI 分类失败' };
     content = String((result && result.content) || '');
   } catch (error) {
@@ -409,10 +468,47 @@ async function suggestCategory({ focusEn, hintZh } = {}) {
   return { ok: true, category, reason: String(parsed.reason || '').slice(0, 40) };
 }
 
+/**
+ * AI 生成「避坑提醒」：点出易错/易混点（拼写、搭配、词性、与近义词辨析），
+ * 供卡片编辑器的「避坑提醒」一键填充。只产出文本，不写库。
+ */
+async function suggestPitfall({ focusEn, hintZh, exampleEn, requestId, settings } = {}) {
+  const focus = String(focusEn || '').trim();
+  if (!focus) return { ok: false, code: 'E-PAPER-730', message: '缺少单词' };
+  let status = { available: false };
+  try { status = (ctx.aiStatus ? ctx.aiStatus(ctx.getSettings ? ctx.getSettings() : null) : null) || { available: false }; } catch { status = { available: false }; }
+  if (!status.available || !ctx.aiComplete) {
+    return { ok: false, code: 'E-PAPER-AI-021', message: '未配置 AI，请手动填写避坑提醒' };
+  }
+  const system = '你是英语老师。请针对给定词条，用一句中文点出考生最容易踩的坑：'
+    + '拼写易错点、固定搭配/介词、词性误用，或与常见近义词/形近词的辨析。'
+    + '要求简洁（30 字内）、具体、可操作；没有明显坑就指出最该记住的一个搭配。'
+    + '只输出 JSON：{"pitfall":"一句中文提醒"}，不要输出其它文字。';
+  const user = JSON.stringify({
+    word: focus,
+    meaning: String(hintZh || '').slice(0, 120),
+    example: String(exampleEn || '').slice(0, 200),
+  });
+  let content = '';
+  try {
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(18000) : undefined;
+    const result = await ctx.aiComplete({ system, messages: [{ role: 'user', content: user }], maxTokens: 220, fast: true, signal, requestId, settings });
+    if (result && result.success === false) return { ok: false, code: 'E-PAPER-AI-022', message: result.error || 'AI 生成失败' };
+    content = String((result && result.content) || '');
+  } catch (error) {
+    return { ok: false, code: 'E-PAPER-AI-023', message: (error && error.message) || 'AI 生成失败' };
+  }
+  const parsed = extractJson(content) || {};
+  const pitfall = String(parsed.pitfall || parsed.tip || parsed.note || '').trim().slice(0, 200);
+  if (!pitfall) return { ok: false, code: 'E-PAPER-AI-024', message: 'AI 未给出有效提醒，请重试' };
+  return { ok: true, pitfall };
+}
+
 module.exports = {
   upsert,
   attachToCards,
   list,
+  sharedExample,
   link,
   remove,
   updateExample,
@@ -420,6 +516,7 @@ module.exports = {
   suggestAlt,
   generateExample,
   suggestCategory,
+  suggestPitfall,
   relinkByFocus,
   attach,
 };

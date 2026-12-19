@@ -16,8 +16,9 @@ function toggleValue(list, key) {
   return list.includes(key) ? list.filter((item) => item !== key) : [...list, key];
 }
 
-export default function QuizSetup({ available = 0, coverage = null, decks = [], busy = false, error = '', onStart }) {
+export default function QuizSetup({ available = 0, coverage = null, decks = [], busy = false, error = '', onStart, onStartMatch, matchBusy = false }) {
   const [liveCoverage, setLiveCoverage] = useState(null);
+  const [matchCount, setMatchCount] = useState(15);
   const effectiveCoverage = liveCoverage || coverage;
   // 题量绝不能超过当前词库、分类与类型下实际可抽的数量。
   const max = effectiveCoverage ? Math.max(1, Number(effectiveCoverage.available) || 0) : Math.max(1, available || 200);
@@ -149,6 +150,25 @@ export default function QuizSetup({ available = 0, coverage = null, decks = [], 
         </section>
 
         {error ? <p className="tw-error">{error}</p> : null}
+
+        <section className="tw-qs-section">
+          <div className="tw-qs-label">生词匹配<span>中英匹配测生词，并入默写练习一起做</span></div>
+          <div className="tw-qs-match-row">
+            <label className="tw-qs-count">
+              <input
+                type="number"
+                min={4}
+                max={50}
+                value={matchCount}
+                onChange={(event) => setMatchCount(Math.max(4, Math.min(50, Number(event.target.value) || 15)))}
+              />
+              <span className="tw-qs-count-hint">题</span>
+            </label>
+            <button type="button" className="tw-btn tw-btn-ghost" disabled={busy || matchBusy} onClick={() => onStartMatch?.(matchCount)}>
+              {matchBusy ? '正在生成…' : `生词匹配测生词（${matchCount}）`}
+            </button>
+          </div>
+        </section>
 
         <div className="tw-qs-actions">
           <button type="button" className="tw-btn tw-btn-primary" disabled={busy || !availableCount} onClick={start}>

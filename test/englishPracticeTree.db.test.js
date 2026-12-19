@@ -38,20 +38,52 @@ test.after(() => {
   try { store.closeAll(); } catch { /* 忽略 */ }
 });
 
-test('关系树三分支与 5 分钟缓存', () => {
+test('关系树四分支与 5 分钟缓存', () => {
   const card = translationReview.listPracticeCards({})[0];
   assert.ok(card);
   const first = treeService.getRelations({ cardId: card.id });
   assert.equal(first.ok, true, JSON.stringify(first));
   assert.equal(first.cached, undefined);
   assert.ok(Array.isArray(first.tree.branches));
-  assert.equal(first.tree.branches.length, 3);
+  // 记忆树固定四分支：同根词 / 可替换表达 / 短语搭配 / 易混词
+  assert.equal(first.tree.branches.length, 4);
+  assert.deepEqual(
+    first.tree.branches.map((b) => b.type),
+    ['kin', 'variant', 'phrase', 'confusable'],
+  );
 
   const second = treeService.getRelations({ cardId: card.id });
   assert.equal(second.cached, true);
   treeService.clearCache();
   const third = treeService.getRelations({ cardId: card.id });
   assert.equal(third.cached, undefined);
+});
+
+test('preview 模式只建树不写缓存、不落拓展词', () => {
+  treeService.clearCache();
+  const card = translationReview.listPracticeCards({})[0];
+  assert.ok(card);
+
+  const extensionsBefore = db
+    .prepare('SELECT COUNT(*) AS n FROM translation_cards WHERE COALESCE(is_extension, 0) = 1')
+    .get().n;
+
+  const preview = treeService.getRelations({ cardId: card.id, preview: true });
+  assert.equal(preview.ok, true, JSON.stringify(preview));
+  assert.equal(preview.preview, true);
+  // 预览不走缓存语义：既不是命中缓存，也不会写入缓存
+  assert.equal(preview.cached, undefined);
+  assert.ok(Array.isArray(preview.tree.branches));
+  assert.equal(preview.tree.branches.length, 4);
+
+  // 预览后主缓存仍应为空——正式调用才会写缓存
+  const after = treeService.getRelations({ cardId: card.id });
+  assert.equal(after.cached, undefined, '预览不应写入主缓存');
+
+  const extensionsAfter = db
+    .prepare('SELECT COUNT(*) AS n FROM translation_cards WHERE COALESCE(is_extension, 0) = 1')
+    .get().n;
+  assert.equal(extensionsAfter, extensionsBefore, '预览不应写入拓展词');
 });
 
 test('无 focus 的旧卡不生成关系树', () => {

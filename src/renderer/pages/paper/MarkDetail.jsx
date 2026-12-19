@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
+import { repairSpacing } from "../../../shared/paperSpacing.mjs";
 
 const CATEGORY_META = {
   new: { label: "生词", className: "" },
   rare: { label: "熟词僻义", className: "is-rare" },
   writing: { label: "写作词汇", className: "is-writing" },
+  read: { label: "阅读标记", className: "is-read" },
 };
 
 const SOURCE_LABELS = {
@@ -30,7 +32,7 @@ function firstLine(value) {
   return String(value || "").split("\n")[0].trim();
 }
 
-export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence }) {
+export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence, onChanged }) {
   const [info, setInfo] = useState(null);
   const [meaning, setMeaning] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,6 +78,7 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
   }
 
   const meta = CATEGORY_META[mark.category] || CATEGORY_META.new;
+  const isRead = mark.category === "read";
   const card = info?.card || null;
   const linked = Boolean(mark.cardId || card);
   const status = linked ? "已入库" : "仅标记";
@@ -117,7 +120,7 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
       }));
       setMessage(data.alreadyLinked || data.duplicate
         ? "该标记已入库，卡片与例句未重复创建。"
-        : `已加入文件夹「${data.deck?.name || "真题卷"}」。`);
+        : `已加入文件夹「${data.deck?.name || "阅读"}」。`);
       onSaved?.(data);
     } catch (err) {
       setError(err?.message || "加入词库失败，勾画仍保留，可重试");
@@ -143,7 +146,10 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
   };
 
   const remove = async () => {
-    if (!window.confirm?.(`删除「${mark.text}」的标记？卡片与例句会保留。`)) return;
+    const prompt = isRead
+      ? `删除阅读标记「${repairSpacing(mark.text)}」？`
+      : `删除「${repairSpacing(mark.text)}」的标记？卡片与例句会保留。`;
+    if (!window.confirm?.(prompt)) return;
     setBusy(true);
     setError("");
     try {
@@ -156,9 +162,26 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
     }
   };
 
+  // 详情面板内切换分类：与右键菜单同一套逻辑，改完通知父级刷新高亮
+  const changeCategory = async (next) => {
+    if (busy || !next || next === mark.category) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      unwrap(await paperApi().markUpdateCategory({ markId: mark.id, category: next }));
+      setMessage(`已改为「${(CATEGORY_META[next] || {}).label || next}」。`);
+      onChanged?.(next);
+    } catch (err) {
+      setError(err?.message || "修改分类失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="paper-mark-detail">
-      <span className={`paper-detail-word ${meta.className}`}>{mark.text}</span>
+      <span className={`paper-detail-word ${meta.className}`}>{repairSpacing(mark.text)}</span>
       {enrich?.phoneticDisplay ? (
         <div className="paper-detail-phonetic">{enrich.phoneticDisplay}</div>
       ) : info?.glossary?.phonetic ? (
@@ -172,6 +195,23 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
         <span className="tw-spacer" />
         状态：{status}
       </div>
+
+      {mark.markKind !== "sentence" ? (
+        <div className="paper-detail-cats" role="group" aria-label="切换标记分类">
+          {["new", "rare", "writing", "read"].map((key) => (
+            <button
+              key={key}
+              type="button"
+              className={`paper-detail-cat-btn${mark.category === key ? " is-on" : ""}`}
+              disabled={busy || mark.category === key}
+              onClick={() => changeCategory(key)}
+              title={`改为${CATEGORY_META[key].label}`}
+            >
+              {CATEGORY_META[key].label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       <section className="paper-float-section">
         <h4>释义</h4>
@@ -294,7 +334,14 @@ export default function MarkDetail({ mark, onSaved, onRemoved, onOpenSentence })
         </div>
       ) : null}
 
-      {!linked ? (
+      {isRead ? (
+        <div className="paper-detail-actions" style={{ marginTop: 8 }}>
+          <span className="tw-muted">阅读标记仅用于阅读练习，不记入词库</span>
+          <button type="button" className="tw-btn tw-btn-ghost" disabled={busy} onClick={remove}>
+            删除标记
+          </button>
+        </div>
+      ) : !linked ? (
         <form onSubmit={save}>
           <input
             ref={inputRef}

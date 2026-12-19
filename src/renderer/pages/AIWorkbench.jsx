@@ -58,7 +58,7 @@ export default function AIWorkbench({
 }) {
   const [chosenPluginId, setChosenPluginId] = useState(String(pluginId || ''));
   const [classification, setClassification] = useState(null);
-  const [status, setStatus] = useState(pluginId ? 'ready' : 'idle');
+  const [status, setStatus] = useState(pluginId ? 'validating' : 'idle');
   const [error, setError] = useState('');
   const [progress, setProgress] = useState('');
   const [localSeed, setLocalSeed] = useState(seed || null);
@@ -118,8 +118,26 @@ export default function AIWorkbench({
 
   useEffect(() => {
     if (chosenPluginId) {
-      setStatus('ready');
-      return;
+      // 校验传入的 pluginId 是否真实存在；失效（旧 id/已删除/未安装）则回退自动判题，避免「插件不存在」死胡同
+      let alive = true;
+      (async () => {
+        let okDetail = false;
+        try {
+          const detail = await window.openexam?.plugins?.detail?.(chosenPluginId);
+          okDetail = !!detail?.success;
+        } catch {
+          okDetail = false;
+        }
+        if (!alive) return;
+        if (okDetail) { setStatus('ready'); return; }
+        setChosenPluginId('');
+        setError('该插件已不可用，已切换为自动判题');
+        if (!hasQuestion(seed) || startedRef.current) { setStatus('idle'); return; }
+        startedRef.current = true;
+        setLocalSeed(seed);
+        await classify(seed);
+      })();
+      return () => { alive = false; };
     }
     if (startedRef.current) return;
     if (!hasQuestion(seed)) return;
@@ -186,6 +204,16 @@ export default function AIWorkbench({
     }
     if (next.length) setDraftImages((prev) => [...prev, ...next]);
   }, []);
+
+  if (status === 'validating') {
+    return (
+      <section className="main-panel module-page analysis-page">
+        <div className="analysis-page-inner" style={{ padding: 'var(--sp-6)', color: 'var(--muted)', fontSize: 13 }}>
+          正在校验分析插件…
+        </div>
+      </section>
+    );
+  }
 
   // 判题完成 → 交给 AnalysisWorkbench（复用识别 / 求解 / gate / 缓存）
   if (status === 'ready' && chosenPluginId) {
@@ -284,7 +312,31 @@ export default function AIWorkbench({
         ) : null}
 
         {status === 'error' && error ? (
-          <div className="analysis-section" style={{ color: 'var(--danger)', fontSize: 12.5 }}>{error}</div>
+          <div className="analysis-section" style={{ display: 'grid', gap: 10 }}>
+            <div style={{ color: 'var(--danger)', fontSize: 12.5 }}>{error}</div>
+            {classification?.unavailable || /没有可用的解题插件/.test(String(error)) ? (
+              <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.7 }}>
+                这类题型暂时没有启用/可用的解题插件（可能未安装、未启用，或需要更新 App）。你可以先让 AI 用文字把这道题讲清楚，或到「设置 → 插件」里安装/启用解题插件后再回来。
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                style={BTN(true)}
+                onClick={() => {
+                  const text = String((localSeed || seed)?.text || draftText || '').trim();
+                  onAskInChat?.(text ? `请直接解答这道题，给出完整思路与答案：\n${text}` : '请帮我解答这道题，给出完整思路与答案。');
+                }}
+              >
+                用 AI 文字解析这道题
+              </button>
+              {onOpenSettings ? (
+                <button type="button" style={BTN(false)} onClick={() => onOpenSettings('plugins')}>
+                  去插件设置启用/安装
+                </button>
+              ) : null}
+            </div>
+          </div>
         ) : null}
       </div>
     </section>

@@ -18,6 +18,8 @@ const CHANNELS = [
   'writing:parseTemplate',
   'writing:autoImport',
   'writing:extractDocx',
+  'writing:importMaterial',
+  'writing:importCollocations',
   'writing:forceEnglishIme',
 ];
 
@@ -33,12 +35,14 @@ const HANDLERS = {
   'writing:parseTemplate': (payload) => service.parseTemplateText(payload || {}),
   'writing:autoImport': (payload) => service.autoImport(payload || {}),
   'writing:extractDocx': (payload) => service.extractDocxText(payload || {}),
+  'writing:importMaterial': (payload) => service.importMaterial(payload || {}),
+  'writing:importCollocations': (payload) => service.importCollocations(payload || {}),
   'writing:forceEnglishIme': () => ime.forceEnglishIme(),
 };
 
-function register({ ipcMain, getDb, getSettings, aiStatus, aiComplete, dataTrash } = {}) {
+function register({ ipcMain, getDb, getSettings, aiStatus, aiComplete } = {}) {
   if (!ipcMain) throw new Error('缺少 ipcMain');
-  service.attach({ getDb, getSettings, aiStatus, aiComplete, dataTrash });
+  service.attach({ getDb, getSettings, aiStatus, aiComplete });
 
   for (const channel of CHANNELS) {
     try { ipcMain.removeHandler(channel); } catch { /* 幂等重装 */ }

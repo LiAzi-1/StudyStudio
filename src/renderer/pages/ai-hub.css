@@ -432,6 +432,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  row-gap: 8px;
+  flex-wrap: wrap;
   flex: 0 0 auto;
 }
 
@@ -1316,6 +1318,8 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  row-gap: 8px;
+  flex-wrap: wrap;
   margin-top: 4px;
   padding-top: 7px;
   border-top: 1px solid var(--line);

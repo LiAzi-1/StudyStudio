@@ -324,22 +324,11 @@
   border: 1px solid var(--m-line);
   background: var(--m-card-elevated);
   font-size: 11.5px;
-  color: inherit;
-  font-family: inherit;
 }
 .m-tree-item em {
   font-style: normal;
   font-size: 10px;
   color: var(--m-muted);
-}
-/* 拓展词：AI 补的同根词 / 易混词，点一下加入学习队列 */
-.m-tree-ext {
-  font-style: normal;
-  padding: 0 5px;
-  border: 1px dashed var(--m-line);
-  border-radius: 999px;
-  color: var(--m-muted);
-  font-size: 9.5px;
 }
 /* 10. 推荐表达：列表、确认/改/删、生成 */
 .m-rec-list {
@@ -355,6 +344,13 @@
   border-bottom: 1px dashed var(--m-line);
 }
 .m-rec-item:last-child { border-bottom: none; }
+.m-rec-grouplabel {
+  margin: 8px 0 2px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--m-muted);
+}
+.m-rec-grouplabel:first-of-type { margin-top: 4px; }
 .m-rec-main {
   flex: 1;
   min-width: 0;
@@ -1303,25 +1299,6 @@
   font-family: var(--m-display);
   font-size: 12px;
   color: var(--m-red);
-}
-.t-ew-side {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-}
-.t-ew-reset {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--m-muted);
-  font-size: 11px;
-  cursor: pointer;
-}
-.t-ew-reset:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 /* 23. 小测页：对齐桌面 QuizPane 翻译小测 */

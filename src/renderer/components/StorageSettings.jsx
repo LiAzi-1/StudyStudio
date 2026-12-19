@@ -24,6 +24,20 @@ const CARD = {
   padding: 12,
 };
 
+const PRE = {
+  margin: 0,
+  maxHeight: 130,
+  overflow: 'auto',
+  padding: 6,
+  borderRadius: 6,
+  background: 'var(--surface-soft)',
+  border: '1px solid var(--line)',
+  fontSize: 10,
+  lineHeight: 1.5,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-all',
+};
+
 const STATE_STYLE = {
   ready: { text: '可用', color: '#15803d', background: '#dcfce7' },
   not_initialized: { text: '未初始化', color: '#b45309', background: '#fef3c7' },
@@ -89,6 +103,8 @@ export default function StorageSettings() {
   const [syncStatus, setSyncStatus] = useState(null);
   const [syncResult, setSyncResult] = useState(null);
   const [trash, setTrash] = useState(null);
+  const [conflicts, setConflicts] = useState([]);
+  const [conflictBusy, setConflictBusy] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
@@ -118,6 +134,10 @@ export default function StorageSettings() {
       if (syncApi?.getStatus) {
         const s = await syncApi.getStatus().catch(() => null);
         setSyncStatus(s || null);
+      }
+      if (syncApi?.listConflicts) {
+        const cf = await syncApi.listConflicts().catch(() => null);
+        setConflicts(cf?.success ? (cf.items || []) : []);
       }
       if (api.trashList) {
         const list = await api.trashList().catch(() => null);
@@ -250,6 +270,24 @@ export default function StorageSettings() {
       setError(err?.message || String(err));
     } finally {
       setBusy('');
+    }
+  };
+
+  // W10-5 冲突合并：保留本地 或 用对端覆盖
+  const resolveConflict = async (file, action) => {
+    if (!syncApi?.resolveConflict) return;
+    setConflictBusy(`${file}:${action}`);
+    setError('');
+    setNotice('');
+    try {
+      const res = await syncApi.resolveConflict({ file, action });
+      if (!res?.success) throw new Error(res?.error || '处理冲突失败');
+      setNotice(action === 'remote' ? '已用对端版本覆盖本地并清除该冲突' : '已保留本地版本并清除该冲突');
+      await reload();
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setConflictBusy('');
     }
   };
 
@@ -567,6 +605,55 @@ export default function StorageSettings() {
           {syncStatus?.lastError ? (
             <div style={{ marginTop: 7, fontSize: 11, color: 'var(--danger)' }}>{syncStatus.lastError}</div>
           ) : null}
+        </div>
+      ) : null}
+
+      {config.syncRoot && syncApi && syncApi.listConflicts && (conflicts.length > 0 || syncStatus?.pendingConflicts) ? (
+        <div style={CARD}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 13, fontWeight: 700 }}>同步冲突合并（{conflicts.length}）</span>
+            <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>两端修改同一对象时的对端版本</span>
+            <div style={{ marginLeft: 'auto' }}>
+              <button type="button" style={BTN(false)} onClick={() => reload()} disabled={Boolean(busy || conflictBusy)}>刷新</button>
+            </div>
+          </div>
+          {conflicts.length === 0 ? (
+            <div style={{ marginTop: 7, fontSize: 11, color: 'var(--muted)' }}>
+              没有可合并的行级冲突（插件文件级冲突请在「查看冲突」目录中处理）。
+            </div>
+          ) : conflicts.map((item) => (
+            <div key={item.file} style={{ marginTop: 8, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 8, fontSize: 11.5 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <b>{item.table}</b>
+                <span style={{ color: 'var(--muted)' }}>主键 {item.pk}</span>
+                <span style={{ color: 'var(--muted)' }}>来自 {item.deviceId || '对端'}</span>
+                <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    style={BTN(false)}
+                    disabled={Boolean(conflictBusy)}
+                    onClick={() => resolveConflict(item.file, 'local')}
+                  >{conflictBusy === `${item.file}:local` ? '处理中…' : '保留本地'}</button>
+                  <button
+                    type="button"
+                    style={BTN(true)}
+                    disabled={Boolean(conflictBusy)}
+                    onClick={() => resolveConflict(item.file, 'remote')}
+                  >{conflictBusy === `${item.file}:remote` ? '覆盖中…' : '用对端覆盖'}</button>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
+                <div>
+                  <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 2 }}>本地</div>
+                  <pre style={PRE}>{JSON.stringify(item.local, null, 2)}</pre>
+                </div>
+                <div>
+                  <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 2 }}>对端</div>
+                  <pre style={PRE}>{JSON.stringify(item.remote, null, 2)}</pre>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
 

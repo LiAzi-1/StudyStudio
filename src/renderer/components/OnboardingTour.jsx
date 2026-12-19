@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import Sticker from "./Sticker.jsx";
 
 const STEPS = [
   {
@@ -8,7 +9,7 @@ const STEPS = [
     description: "先新建科目，再进入该科目的「资料管理」，把教材拖进主教材区域即可上传。Markdown / TXT / PPTX 开箱可用；PDF 需要 Python + MinerU 解析环境，首次安装还要下载模型，可在「设置 → 运行环境」看清缺什么、按提示安装。",
     accent: "var(--accent)",
     points: [
-      "解析完成的资料会进入资料库，出卷和 AI 助教都能直接读到。",
+      "解析完成的资料会进入资料库，出题和 AI 助教都能直接读到。",
       "Obsidian 是可选依赖：不装也能正常记笔记、看知识图谱，只是打开文件时会改用系统默认程序。",
     ],
   },
@@ -130,6 +131,7 @@ export default function OnboardingTour({ open, closing = false, onFinish, onSkip
       <div className="onboarding-shell" style={{ "--onboarding-accent": current.accent }}>
         <section key={`visual-${current.id}`} className="onboarding-showcase">
           <div className="onboarding-showcase-bg" />
+          <Sticker variant="cheer" shape="photo" size={148} rotate={-3} tape className="onboarding-mascot" />
           <div className="onboarding-showcase-head">
             <span>{current.badge}</span>
             <strong>StudyStudio</strong>

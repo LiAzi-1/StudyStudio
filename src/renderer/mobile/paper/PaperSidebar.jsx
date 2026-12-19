@@ -2,7 +2,7 @@ import React from "react";
 import MarkDetail from "./MarkDetail.jsx";
 import SentenceList from "./SentenceList.jsx";
 
-const CATEGORY_LABELS = { new: "生词", rare: "熟词僻义", writing: "写作词汇" };
+const CATEGORY_LABELS = { new: "生词", rare: "熟词僻义", writing: "写作词汇", read: "阅读标记" };
 
 export default function PaperSidebar({
   paperId,
@@ -14,6 +14,7 @@ export default function PaperSidebar({
   onSaved,
   onRemoved,
   onOpenSentence,
+  onChanged,
   onStartPractice,
   onClose,
 }) {
@@ -27,7 +28,7 @@ export default function PaperSidebar({
       >
         <div className="paper-side-sec">
           <h3 className="paper-side-title">标记详情 <span>{marks.length} 个标记</span></h3>
-          <MarkDetail mark={activeMark} onSaved={onSaved} onRemoved={onRemoved} onOpenSentence={onOpenSentence} />
+          <MarkDetail mark={activeMark} onSaved={onSaved} onRemoved={onRemoved} onOpenSentence={onOpenSentence} onChanged={onChanged} />
         </div>
 
         <div className="paper-side-sec">

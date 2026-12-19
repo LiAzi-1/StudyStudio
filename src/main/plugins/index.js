@@ -1932,7 +1932,7 @@ function explainPayload(ir, result) {
   return JSON.stringify(trimmed, null, 1).slice(0, 20000);
 }
 
-async function explain({ pluginId, ir, result, question, settings, figures } = {}) {
+async function explain({ pluginId, ir, result, question, settings, figures, subjectId } = {}) {
   const prepared = preparePluginForRun({ pluginId, kind: ir?.kind });
   if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
   const { plugin } = prepared;
@@ -1958,9 +1958,36 @@ async function explain({ pluginId, ir, result, question, settings, figures } = {
 - 不要输出 <action> 块，不要编造题目里没有的条件。
 - 全程用中文写作。`;
 
+  // 教材上下文接线：让讲义对齐本学科教材的术语、符号、章节、例题与插图。
+  // 仅当传入 subjectId 且该科目已绑定教材 / 已生成知识清单时才有内容；
+  // 取不到（未绑定科目、教材未就绪、清单未生成）或构建报错时保持原有行为（纯计算讲解）。
+  let subjectBlock = '';
+  if (subjectId) {
+    try {
+      const { buildSubjectBlock } = require('../subjectContext.js');
+      const built = buildSubjectBlock(String(subjectId), {
+        messages: [{ role: 'user', content: String(question || '') }],
+      });
+      if (built?.text) {
+        subjectBlock = `
+
+【教材上下文（来自本学科教材，务必优先对齐）】
+以下是本学科教材里与本题目相关的知识清单、教材原文与插图目录。请用它来对齐讲义：
+- 术语、符号、章节名称一律采用教材里的写法，不要另起叫法。
+- 讲解的切入点、推导思路与易错点，尽量贴合教材对本考点的讲法。
+- 需要配图时优先引用「教材插图目录」里给出的原图，原样使用其中的 Markdown。
+- 注意：概念与写法可以对齐教材，但所有数值、计算步骤和结论仍以【结构化中间结果与计算结果】为准，不得用教材里的数字覆盖本题结果。
+
+${built.text}`;
+      }
+    } catch (error) {
+      console.warn('[PluginExplain] 教材上下文构建失败:', error?.message || error);
+    }
+  }
+
   // 讲义模式：把可用图以锚点形式交给模型，模型在需要展示某张图的位置写 [[fig:id]]，
   // 渲染端会把已确认的图就地插入。未传 figures 时行为与旧版完全一致。
-  let systemWithFigures = system;
+  let systemWithFigures = `${system}${subjectBlock}`;
   const figureList = (Array.isArray(figures) ? figures : [])
     .filter((item) => item && item.id)
     .map((item) => `[[fig:${String(item.id)}]]｜${String(item.title || '').slice(0, 60)}`);

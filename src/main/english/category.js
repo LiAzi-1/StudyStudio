@@ -13,10 +13,10 @@
  * 不能当写作线索，否则半个词库都成写作词汇；这类模糊词只看备注/易错点字段。
  */
 
-const CATEGORY_LABELS = { new: '生词', rare: '熟词僻义', writing: '写作词汇', phrase: '词组' };
+const CATEGORY_LABELS = { new: '生词', rare: '熟词僻义', writing: '写作词汇', phrase: '词组', mastered: '熟词' };
 
-/** primary 取值优先级：僻义 > 词组 > 写作 > 生词 */
-const CATEGORY_PRIORITY = ['rare', 'phrase', 'writing', 'new'];
+/** primary 取值优先级：熟词(手动标熟) > 僻义 > 词组 > 写作 > 生词 */
+const CATEGORY_PRIORITY = ['mastered', 'rare', 'phrase', 'writing', 'new'];
 
 /** 熟词僻义标注（释义里出现也算，因为这类卡通常就是靠释义区分的） */
 const RARE_HINTS = ['熟词僻义', '熟词生义', '僻义', '生僻义', '引申义', '一词多义', '冷僻义'];
@@ -143,7 +143,7 @@ function cardInCategory(card = {}, ids = []) {
 
 /** 给统计用：批量分类并汇总 */
 function summarize(rows = []) {
-  const stats = { new: 0, rare: 0, writing: 0, phrase: 0 };
+  const stats = { new: 0, rare: 0, writing: 0, phrase: 0, mastered: 0 };
   const multi = { count: 0 };
   for (const row of rows) {
     const result = classifyRow(row);

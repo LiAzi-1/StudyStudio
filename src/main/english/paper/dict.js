@@ -7,6 +7,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { stripGloss } = require('../phrase/clean.js');
 
 const CANDIDATES = [
   process.env.STUDYSTUDIO_DICT,
@@ -162,15 +163,12 @@ function inferKind(text) {
 function translateOf(text) {
   const value = String(text || '').trim();
   const single = lookupLoose(value);
-  if (single) return { word: single.word, translation: single.t || '', phonetic: single.p || '' };
-  const words = value.split(/\s+/).filter(Boolean);
-  if (words.length > 1) {
-    const pieces = words.map((word) => {
-      const hit = lookupLoose(word);
-      return hit ? `${word}: ${String(hit.t || '').split('\n')[0].slice(0, 40)}` : '';
-    }).filter(Boolean);
-    if (pieces.length) return { word: value, translation: pieces.join('；'), phonetic: '' };
-  }
+  // 只有整串能命中词条（单词或真正的多词词条）才算「真实释义」；
+  // 单词语义统一走 stripGloss，去掉 ECDICT 的字面 \n、[医]/[计] 等领域标签噪声。
+  if (single) return { word: single.word, translation: stripGloss(single.t || ''), phonetic: single.p || '' };
+  // 多词短语：本地词典没有整条词条时，绝不再把各单词释义拼成「be: 是；known: 已知；as: 作为」
+  // 这种伪翻译冒充短语释义（这正是「be known as 显示成 be：是…」的根因）。
+  // 真正的短语含义应由在线词典（剑桥英汉双解）按整条查询获得，查不到就先留空。
   return null;
 }
 
@@ -251,42 +249,34 @@ const MORPHOLOGY_ROOTS = [
 ];
 
 function morphology(raw) {
-  const word = normalizeWord(raw);
-  if (!word || word.length < 5 || /\s/.test(word)) return [];
-  const parts = [];
-  let rest = word;
-  const prefix = MORPHOLOGY_PREFIXES
-    .slice()
-    .sort((a, b) => b[0].length - a[0].length)
-    .find(([text]) => rest.startsWith(text) && rest.length - text.length >= 4);
-  if (prefix) {
-    parts.push({ type: 'prefix', text: prefix[0], meaning: prefix[1] });
-    rest = rest.slice(prefix[0].length);
-  }
-  const suffix = MORPHOLOGY_SUFFIXES
-    .slice()
-    .sort((a, b) => b[0].length - a[0].length)
-    .find(([text]) => rest.endsWith(text) && rest.length - text.length >= 4);
-  if (suffix) rest = rest.slice(0, -suffix[0].length);
-
-  const roots = MORPHOLOGY_ROOTS
-    .slice()
-    .sort((a, b) => b[0].length - a[0].length)
-    .filter(([text]) => rest.includes(text) || word.includes(text))
-    .slice(0, 3);
-  const seen = new Set();
-  for (const [text, meaning] of roots) {
-    if (seen.has(text)) continue;
-    seen.add(text);
-    parts.push({ type: 'root', text, meaning });
-  }
-  if (suffix) parts.push({ type: 'suffix', text: suffix[0], meaning: suffix[1] });
-  return parts;
+  // 统一走权威数据源（与牛津/剑桥构词法一致的标准切分）；查不到就返回空，绝不臆造词根。
+  const md = require('../practice/morphologyData.js');
+  return md.toParts(md.analyze(raw));
 }
 
 function stats() {
   if (!isReady()) return { ready: false, file: '', words: 0, forms: 0 };
   return { ready: true, file: ctx.file, words: Object.keys(ctx.words).length, forms: Object.keys(ctx.forms).length };
+}
+
+/** 全部原始词条（word -> {p,t,pos,tag,frq}），供内置词库按考试标签生成卡片。 */
+function rawWords() {
+  if (!isReady()) return {};
+  return ctx.words || {};
+}
+
+/** 按考试标签（cet4 / cet6 / ky / ...，tag 为空格分隔多标签）取词条列表。 */
+function byTag(tag) {
+  if (!isReady()) return [];
+  const target = String(tag || '').trim().toLowerCase();
+  if (!target) return [];
+  const out = [];
+  for (const [word, item] of Object.entries(ctx.words)) {
+    const tags = String(item.tag || '').toLowerCase().split(/\s+/);
+    if (!tags.includes(target)) continue;
+    out.push({ word, p: item.p || '', t: item.t || '', pos: item.pos || '', frq: Number(item.frq) || 0 });
+  }
+  return out;
 }
 
 module.exports = {
@@ -300,5 +290,7 @@ module.exports = {
   validate,
   morphology,
   stats,
+  rawWords,
+  byTag,
   editDistance,
 };

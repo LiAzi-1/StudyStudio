@@ -12,7 +12,7 @@ const decks = require('./decks.js');
 const sentences = require('./sentences.js');
 const dict = require('./dict.js');
 
-const CATEGORY_LABELS = { new: '生词', rare: '熟词僻义', writing: '写作词汇' };
+const CATEGORY_LABELS = { new: '生词', rare: '熟词僻义', writing: '写作词汇', read: '阅读标记' };
 const CATEGORIES = new Set(Object.keys(CATEGORY_LABELS));
 const ctx = { getDb: null };
 
@@ -50,8 +50,10 @@ function addMark({ paperId, paragraphId, text, start, end, category = 'new', not
 
   const rawText = String(text || '').trim();
   if (!rawText) return { ok: false, code: 'E-PAPER-304' };
-  const validation = dict.validate(rawText);
-  if (validation.kind === 'sentence' && markKind !== 'sentence') {
+  // 阅读标记：只做阅读时的标注，不参与词典纠错 / 长难句识别 / 入词库
+  const readOnly = category === 'read';
+  const validation = readOnly ? {} : dict.validate(rawText);
+  if (!readOnly && validation.kind === 'sentence' && markKind !== 'sentence') {
     return sentenceMark({ paperId, paragraphId, start, end, category, note });
   }
   let needle = rawText;
@@ -82,14 +84,16 @@ function addMark({ paperId, paragraphId, text, start, end, category = 'new', not
   const originalText = needle;
   const originalStart = from;
   const originalEnd = to;
-  const correctedFlag = Boolean(validation.autoCorrect && validation.corrected && validation.corrected !== needle);
+  const correctedFlag = !readOnly && Boolean(validation.autoCorrect && validation.corrected && validation.corrected !== needle);
   // 本地词典高置信度纠错：保留原选区起点，按修正后的词长调整终点。
   if (correctedFlag) {
     needle = validation.corrected;
     to = from + needle.length;
   }
 
-  const kind = validation.kind || (['word', 'phrase', 'sentence'].includes(markKind) ? markKind : 'word');
+  const kind = readOnly
+    ? (/\s/.test(needle.trim()) ? 'phrase' : 'word')
+    : (validation.kind || (['word', 'phrase', 'sentence'].includes(markKind) ? markKind : 'word'));
   const cat = categoryOf(category);
   const id = makeId('mark');
   const now = nowIso();
@@ -269,6 +273,10 @@ function addMarkToDeck({ markId, hintZh, note, category, sentence, sentenceZh } 
   const target = db();
   const mark = target.prepare('SELECT * FROM paper_marks WHERE id = ? AND is_deleted = 0').get(String(markId || ''));
   if (!mark) return { ok: false, code: 'E-PAPER-301' };
+  // 阅读标记只做练习标注，不加入词库
+  if (mark.category === 'read') {
+    return { ok: false, code: 'E-PAPER-308', message: '阅读标记仅用于练习标注，不加入词库' };
+  }
   const contentKind = mark.mark_kind || dict.inferKind(mark.text);
   if (contentKind === 'sentence') {
     return { ok: true, kind: 'sentence', cardId: null, sentenceId: mark.sentence_id || null, message: '长难句只进入长难句库' };
@@ -283,6 +291,7 @@ function addMarkToDeck({ markId, hintZh, note, category, sentence, sentenceZh } 
     const card = target.prepare('SELECT id, deck_id FROM translation_cards WHERE id = ?').get(mark.card_id);
     if (card) {
       const deck = target.prepare('SELECT id, name FROM translation_decks WHERE id = ?').get(card.deck_id);
+      if (paper) { try { require('../../translationReview.js').appendCardTag({ cardId: card.id, tag: paper.title }); } catch { /* ignore */ } }
       return { ok: true, duplicate: true, alreadyLinked: true, cardId: card.id, exampleId: mark.example_id || null, deck: deck || null };
     }
   }
@@ -300,6 +309,7 @@ function addMarkToDeck({ markId, hintZh, note, category, sentence, sentenceZh } 
 
   const translationReview = require('../../translationReview.js');
   const deck = decks.ensureForPaper(mark.paper_id);
+  const paperTitle = String((paper && paper.title) || '').trim() || '真题卷';
   const now = nowIso();
 
   try {
@@ -327,7 +337,7 @@ function addMarkToDeck({ markId, hintZh, note, category, sentence, sentenceZh } 
           sentenceZh: normalizeText(sentenceZh),
           category: cat,
           note: String(note ?? mark.note ?? '').trim(),
-          tag: '真题卷',
+          tag: paperTitle,
           sourceRef: paper ? `${paper.title}${paper.file_name ? ` · ${paper.file_name}` : ''}` : '',
         });
         cardId = card.cardId;
@@ -335,6 +345,10 @@ function addMarkToDeck({ markId, hintZh, note, category, sentence, sentenceZh } 
         if (cardId) {
           target.prepare('UPDATE translation_cards SET deck_id = ? WHERE id = ?').run(deck.id, cardId);
         }
+      }
+      // 多标签：把本套卷名追加到卡片标签（同一词出现在多套卷时都能被筛到）
+      if (cardId) {
+        try { translationReview.appendCardTag({ cardId, tag: paperTitle }); } catch { /* ignore */ }
       }
 
       const exampleResult = upsertExample(target, {
@@ -520,6 +534,38 @@ function relocate(markId) {
   return { ok: true, startOffset: at, endOffset: at + String(mark.text).length, changed: at !== mark.start_offset };
 }
 
+/**
+ * 修改标记分类（右键菜单 / 详情面板）：
+ * - 只动 paper_marks.category；已入词库的卡片按其 primary_category 同步，保持「标记 ↔ 卡片」分类一致
+ * - 长难句：分类只影响标记本身，不动句子库状态
+ * - 阅读标记（read）不参与词库分类，切换时只改标记颜色
+ */
+function updateMarkCategory({ markId, category } = {}) {
+  const target = db();
+  const mark = target.prepare('SELECT * FROM paper_marks WHERE id = ? AND is_deleted = 0').get(String(markId || ''));
+  if (!mark) return { ok: false, code: 'E-PAPER-301' };
+  const cat = CATEGORY_LABELS[category] ? category : null;
+  if (!cat) return { ok: false, code: 'E-PAPER-309', message: '无效的分类' };
+  if (cat === mark.category) return { ok: true, markId: mark.id, category: cat, unchanged: true };
+
+  const now = nowIso();
+  const cardId = String(mark.card_id || '').trim();
+  // read 与词库分类语义不同：切到 read 时卡片不改成 read（词库无此分类），只改标记
+  const cardCat = cat === 'read' ? null : cat;
+
+  target.transaction(() => {
+    target.prepare('UPDATE paper_marks SET category = ?, updated_at = ? WHERE id = ?').run(cat, now, mark.id);
+    if (cardId && cardCat) {
+      try {
+        target.prepare('UPDATE translation_cards SET primary_category = ?, updated_at = ? WHERE id = ? AND COALESCE(deleted_at, \'\') = \'\'')
+          .run(cardCat, now, cardId);
+      } catch { /* 卡片表暂不可写时仅改标记 */ }
+    }
+  })();
+
+  return { ok: true, markId: mark.id, category: cat, cardId: cardId || null, cardSynced: Boolean(cardId && cardCat) };
+}
+
 module.exports = {
   CATEGORY_LABELS,
   addMark,
@@ -527,6 +573,7 @@ module.exports = {
   addMarkToDeck,
   removeMark,
   revertMark,
+  updateMarkCategory,
   markInfo,
   markedWords,
   relocate,

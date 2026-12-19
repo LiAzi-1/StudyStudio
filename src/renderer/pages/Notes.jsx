@@ -5,6 +5,9 @@ import AIMessageContent from "../components/AIMessageContent.jsx";
 import { NoteSubjectGrid, NoteTreeView } from "../components/NoteTree.jsx";
 import MathFigureDialog from "../components/MathFigureDialog.jsx";
 import { parseFigureSlots, replaceFirstSlot } from "../utils/mathFigure.js";
+import Empty from "../components/ui/Empty.jsx";
+import Button from "../components/ui/Button.jsx";
+import Sticker from "../components/Sticker.jsx";
 
 const SOURCE_LABEL = {
   question: "题目",
@@ -338,6 +341,18 @@ export default function Notes({ initialDraft = null, onBack }) {
   // 搜索或按标签筛选时回退成平铺列表，其余时候走「学科 → 树状图」
   const flatMode = searching || Boolean(activeTag);
 
+  // 每条笔记的图片数量与纯文本预览只随笔记集合变化计算一次，避免每次渲染重复扫描
+  const notePreviews = useMemo(() => {
+    const map = new Map();
+    for (const note of notes) {
+      map.set(note.id, {
+        imageCount: collectImages(note.content).length,
+        previewText: String(note.content || "").replace(IMAGE_RE, " ").replace(/^#{1,4}\s+/gm, "").slice(0, 140),
+      });
+    }
+    return map;
+  }, [notes]);
+
   return (
     <div className="notes-page notes-page--split">
       <header className="notes-head">
@@ -351,10 +366,10 @@ export default function Notes({ initialDraft = null, onBack }) {
             <Icon path={MapIcon} size={15} />
             <span>知识地图</span>
           </button>
-          <button type="button" className="notes-new" onClick={() => createNote(activeSubject)}>
+          <Button variant="primary" size="md" className="notes-new" onClick={() => createNote(activeSubject)}>
             <Icon path={PlusIcon} size={15} />
             <span>新建笔记</span>
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -400,17 +415,15 @@ export default function Notes({ initialDraft = null, onBack }) {
         loading ? (
           <div className="notes-empty">加载中…</div>
         ) : notes.length === 0 ? (
-          <div className="notes-empty">
-            {searching ? (
-              <>没搜到「{keyword}」相关的笔记</>
-            ) : (
-              <>
-                <strong>还没有笔记</strong>
-                <span>刷题时想到什么、专业课漏了哪个点，随手记一条，以后能搜回来。</span>
-                <button type="button" onClick={() => createNote(activeSubject)}>记第一条</button>
-              </>
-            )}
-          </div>
+          searching ? (
+            <Empty title={`没搜到「${keyword}」相关的笔记`} description="换个关键词试试。" />
+          ) : (
+            <Empty
+              title="还没有笔记"
+              description="刷题时想到什么、专业课漏了哪个点，随手记一条，以后能搜回来。"
+              action={<Button variant="primary" size="sm" onClick={() => createNote(activeSubject)}>记第一条</Button>}
+            />
+          )
         ) : (
           <div className="notes-grid">
             {notes.map((note) => (
@@ -441,7 +454,7 @@ export default function Notes({ initialDraft = null, onBack }) {
                   ? <Snippet text={note.snippet} />
                   : (
                     <p className="note-card-body">
-                      {String(note.content || "").replace(IMAGE_RE, " ").replace(/^#{1,4}\s+/gm, "").slice(0, 140)}
+                      {notePreviews.get(note.id)?.previewText ?? ""}
                     </p>
                   )}
 
@@ -454,10 +467,9 @@ export default function Notes({ initialDraft = null, onBack }) {
                       {note.sourceLabel ? ` · ${note.sourceLabel}` : ""}
                     </span>
                   )}
-                  {(() => {
-                    const count = collectImages(note.content).length;
-                    return count > 0 ? <span className="note-card-tag">图 {count}</span> : null;
-                  })()}
+                  {(notePreviews.get(note.id)?.imageCount ?? 0) > 0 && (
+                    <span className="note-card-tag">图 {notePreviews.get(note.id).imageCount}</span>
+                  )}
                   {note.tags.map((tag) => <span key={tag} className="note-card-tag">{tag}</span>)}
                   <time>{relTime(note.updatedAt)}</time>
                 </footer>
@@ -516,6 +528,7 @@ export default function Notes({ initialDraft = null, onBack }) {
           )
         ) : (
           <div className="notes-detail-empty">
+            <Sticker variant="write" size={132} rotate={-4} />
             <strong>选择一篇笔记</strong>
             <span>点左侧科目进入后选择笔记，在这里直接阅读。</span>
           </div>
@@ -1041,7 +1054,7 @@ export function NoteEditor({ note, onClose, onSaved, inline = false }) {
         {saveError ? (
           <div style={{ margin: "0 0 10px 0", padding: "8px 12px", borderRadius: 8, background: "var(--danger-soft)", color: "var(--danger)", fontSize: 12, display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ flex: 1 }}>{saveError}</span>
-            <button type="button" onClick={save} disabled={saving} style={{ padding: "3px 10px", borderRadius: 6, border: "1px solid var(--danger)", background: "transparent", color: "var(--danger)", cursor: saving ? "wait" : "pointer" }}>{saving ? "保存中…" : "重试"}</button>
+            <Button variant="danger-outline" size="sm" onClick={save} disabled={saving}>{saving ? "保存中…" : "重试"}</Button>
           </div>
         ) : null}
 

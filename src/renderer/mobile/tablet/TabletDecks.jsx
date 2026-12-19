@@ -99,7 +99,7 @@ export default function TabletDecks({ onNavigate, refreshKey = 0 }) {
               </div>
               {Array.isArray(card.acceptedAnswers) && card.acceptedAnswers.length ? (
                 <>
-                  <div className="t-sec-label">可接受答案</div>
+                  <div className="t-sec-label">近义表达（参考）</div>
                   <div className="t-ex" style={{ borderLeftColor: 'var(--m-sky)' }}>
                     <div className="en">{card.acceptedAnswers.join(' · ')}</div>
                   </div>

@@ -305,11 +305,24 @@ function matchOne(candidate, blocks, exampleTokens, example) {
         if (found) end = found.end;
       }
 
+      // 记录「实际命中的词」的精确区间，供高亮只框住真正的词，而不把词与词之间
+      // 无关的部分也框进来（如 issue policies → "issued a series of policies" 里的 a series of）。
+      const tokens = [];
+      for (const hit of hits) {
+        const prev = tokens[tokens.length - 1];
+        if (prev && /^[^A-Za-z0-9']*$/.test(example.slice(prev.end, hit.start))) {
+          prev.end = hit.end; // 相邻（仅隔空格/标点）合并为一段
+        } else {
+          tokens.push({ start: hit.start, end: hit.end });
+        }
+      }
+
       anchors.push({
         block,
         text: example.slice(start, end),
         start,
         end,
+        tokens,
         complete: hits.length === blockTokens.length,
       });
     }

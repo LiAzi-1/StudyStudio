@@ -501,7 +501,7 @@ function createInteropServer({ pairing, deviceStore, handlers, staticRoot, asset
       const body = await readJsonBody(req);
       return sendJson(res, 200, {
         ok: true,
-        data: handlers.updateNote({ id: decodeURIComponent(match[1]), content: body.content }),
+        data: handlers.updateNote({ id: decodeURIComponent(match[1]), content: body.content, pinned: body.pinned }),
       });
     }
     if (req.method === 'POST' && pathname === '/api/v1/reviews') {

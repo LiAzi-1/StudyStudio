@@ -1,23 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// 首页(今日)为首屏默认页，静态加载；其余重量级页面按路由懒加载，缩小首屏 JS 体积
 import Today from "./pages/Today.jsx";
-import Notes from "./pages/Notes.jsx";
-import PracticeHistory from "./pages/PracticeHistory.jsx";
-import ExamRoom from "./pages/ExamRoom.jsx";
-import ExamResult from "./pages/ExamResult.jsx";
-import ImportPaper from "./pages/ImportPaper.jsx";
-import Subjects from "./pages/Subjects.jsx";
-import Library from "./pages/Library.jsx";
-import Settings from "./pages/Settings.jsx";
-import AIHub from "./pages/AIHub.jsx";
-import AIGenerate from "./pages/AIGenerate.jsx";
-import AIWorkbench from "./pages/AIWorkbench.jsx";
-import WrongBook from "./pages/WrongBook.jsx";
-import EnglishHome from "./pages/english/EnglishHome.jsx";
-import Analytics from "./pages/Analytics.jsx";
-import GrowthCenter from "./pages/GrowthCenter.jsx";
-import AchievementCenter from "./pages/AchievementCenter.jsx";
+const Notes = React.lazy(() => import("./pages/Notes.jsx"));
+const PracticeHistory = React.lazy(() => import("./pages/PracticeHistory.jsx"));
+const ExamRoom = React.lazy(() => import("./pages/ExamRoom.jsx"));
+const ExamResult = React.lazy(() => import("./pages/ExamResult.jsx"));
+const ImportPaper = React.lazy(() => import("./pages/ImportPaper.jsx"));
+const Subjects = React.lazy(() => import("./pages/Subjects.jsx"));
+const Library = React.lazy(() => import("./pages/Library.jsx"));
+const Settings = React.lazy(() => import("./pages/Settings.jsx"));
+const AIHub = React.lazy(() => import("./pages/AIHub.jsx"));
+const AIGenerate = React.lazy(() => import("./pages/AIGenerate.jsx"));
+const AIWorkbench = React.lazy(() => import("./pages/AIWorkbench.jsx"));
+const WrongBook = React.lazy(() => import("./pages/WrongBook.jsx"));
+const Analytics = React.lazy(() => import("./pages/Analytics.jsx"));
+const GrowthCenter = React.lazy(() => import("./pages/GrowthCenter.jsx"));
+const AchievementCenter = React.lazy(() => import("./pages/AchievementCenter.jsx"));
 import OnboardingTour from "./components/OnboardingTour.jsx";
 import ImportTaskDock from "./components/ImportTaskDock.jsx";
+import PluginPage from "./components/PluginPage.jsx";
 import { actions, getState } from "./store/examStore.js";
 import { normalizeAISettings } from "./store/aiSettings.js";
 import { initImportTasks } from "./store/importTasks.js";
@@ -25,10 +26,8 @@ import appLogo from "./assets/openexam-app-icon.png";
 import { useDialog } from "./components/DialogProvider.jsx";
 import { MAX_ASSISTANT_IMAGES } from "./utils/imageInput.js";
 
-// 学习类插件的页面注册表：插件是声明式 JSON，学习页必须由宿主实现
-const PLUGIN_TAB_PAGES = {
-  "english-learning": EnglishHome,
-};
+// 历史遗留：宿主内置学习页注册表。现已改为外置插件运行时（PluginPage），此表保留为空以兼容旧路由。
+const PLUGIN_TAB_PAGES = {};
 
 function PageView({ fullscreen = false, children, className = "" }) {
   return (
@@ -245,6 +244,8 @@ function AppMain() {
   const [onboardingClosing, setOnboardingClosing] = useState(false);
   const [appRevealActive, setAppRevealActive] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const contentScrollRef = useRef(null);
+  const scrollMemoryRef = useRef({});
   const [profile, setProfile] = useState({ name: "考生用户", avatar: "" });
   const [settingsSection, setSettingsSection] = useState("ai");
   // 学科分析工作台：从 AI 答疑或插件管理进入，带上插件 id 与可选的题目种子
@@ -271,6 +272,17 @@ function AppMain() {
     setPageRaw(nextPage);
   };
 
+  // W12-7 记忆位置：按页面记录/恢复内容区滚动位置
+  useEffect(() => {
+    const el = contentScrollRef.current;
+    if (!el) return undefined;
+    const saved = scrollMemoryRef.current[page];
+    if (typeof saved === 'number') requestAnimationFrame(() => { el.scrollTop = saved; });
+    const onScroll = () => { scrollMemoryRef.current[page] = el.scrollTop; };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [page]);
+
   const openPluginTab = async (plugin) => {
     if (!plugin?.id) return;
     const targetPage = plugin.id === "english-learning" ? "translation-review" : `plugin:${plugin.id}`;
@@ -290,15 +302,24 @@ function AppMain() {
     setPage("translation-review");
   };
 
-  // 拉取声明了 tab 入口的插件，按 order 排序；窗口重新聚焦时刷新（启停/安装后即时生效）
+  // 拉取声明了 tab 入口的插件，按 order 排序；窗口聚焦 / 插件启停变更时刷新（启停/安装后即时生效）
   useEffect(() => {
     let alive = true;
+    // 页面 → 所属插件 id：英语学习页沿用旧路由名 translation-review，其余为 plugin:<id>
+    const pluginOwnerOfPage = (p) => {
+      if (p === "translation-review") return "english-learning";
+      if (typeof p === "string" && p.startsWith("plugin:")) return p.slice("plugin:".length);
+      return null;
+    };
     const loadPluginTabs = async () => {
       try {
         const list = await window.openexam?.plugins?.list?.();
         if (!alive || !Array.isArray(list)) return;
         const tabs = list
           .filter((plugin) => {
+            // 已停用 / 无效的插件不应再占用侧边栏入口——这正是「设置里关掉了 tab 还在」的根因
+            if (!plugin || plugin.invalid) return false;
+            if (plugin.enabled === false) return false;
             const modes = Array.isArray(plugin?.entry?.modes)
               ? plugin.entry.modes
               : [plugin?.kind === "practice" ? "tab" : "workbench"];
@@ -306,13 +327,26 @@ function AppMain() {
           })
           .map((plugin) => ({ ...plugin, entry: plugin.entry || { modes: ["tab"], label: "", order: 0 } }))
           .sort((a, b) => (Number(a.entry.order) || 0) - (Number(b.entry.order) || 0) || String(a.name || a.id).localeCompare(String(b.name || b.id), "zh"));
-        if (tabs.length) setPluginTabs(tabs);
+        // 允许空列表：全部停用时要真正把入口清空，而不是保留上一次的兜底
+        setPluginTabs(tabs);
+        // 停用后若正停留在该插件页面，立即跳回主控制台——做到「没启用就没有对应的 Tab / 页面」
+        const owner = pluginOwnerOfPage(pageRef.current);
+        if (owner && !tabs.some((t) => t.id === owner)) {
+          setPage("today");
+        }
       } catch { /* 读取失败时保留兜底入口 */ }
     };
     loadPluginTabs();
     const onFocus = () => { loadPluginTabs(); };
+    const onPluginsChanged = () => { loadPluginTabs(); };
     window.addEventListener("focus", onFocus);
-    return () => { alive = false; window.removeEventListener("focus", onFocus); };
+    // 设置页启停插件后立即广播，侧栏与当前页面即时同步
+    window.addEventListener("studystudio:plugins-changed", onPluginsChanged);
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("studystudio:plugins-changed", onPluginsChanged);
+    };
   }, []);
 
   useEffect(() => {
@@ -530,7 +564,7 @@ function AppMain() {
 
   const getReturnTab = (targetPage) => ({
     practice: "题库练习",
-    "ai-generate": "AI出卷",
+    "ai-generate": "AI出题",
     "wrong-book": "",
     home: "学习中心",
   }[targetPage] || "今日");
@@ -1168,7 +1202,7 @@ function AppMain() {
       "今日": "today",
       "学习中心": "home",
       "题库练习": "practice",
-      "AI出卷": "ai-generate",
+      "AI出题": "ai-generate",
       "我的成长": "growth",
     };
     // 点导航进入题库练习时回到科目浏览；顶部搜索会单独把视图切到试卷列表
@@ -1191,7 +1225,7 @@ function AppMain() {
   };
 
   const handleGoToAIGenerate = () => {
-    setActiveTab("AI出卷");
+    setActiveTab("AI出题");
     setPage("ai-generate");
   };
 
@@ -1322,7 +1356,7 @@ function AppMain() {
           }}>
             <span /><span /><span />
           </button>
-          <div className="rail-icons">
+          <div className="rail-icons" role="navigation" aria-label="主导航">
             <div className="rail-slider" />
             {/* 科目：学习平台入口，自建科目 + 教材解析 */}
             <button className={`rail-icon subjects ${['subjects', 'materials'].includes(page) ? 'active' : ''}`} data-tip="我的科目" onClick={() => { setActiveTab(''); setPage('subjects'); }}>
@@ -1377,7 +1411,7 @@ function AppMain() {
               <span className="rail-icon-text">分析报告</span>
             </button>
             {/* AI 助教：合并页（答疑讲解 + 录题库 / 录错题 / 调计划） */}
-            <button className={`rail-icon ai-teacher ${page === 'ai-teacher' ? 'active' : ''}`} data-tip="AI 助教" onClick={() => { setActiveTab(''); setPage('ai-teacher'); }}>
+            <button className={`rail-icon ai-teacher ${(page === 'ai-teacher' || (page === 'analysis' && (!analysisLaunch?.returnPage || analysisLaunch.returnPage === 'ai-teacher'))) ? 'active' : ''}`} data-tip="AI 助教" onClick={() => { setActiveTab(''); setPage('ai-teacher'); }}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 2a2 2 0 012 2c0 .74-.4 1.39-1 1.73V7h1a7 7 0 017 7h1a1 1 0 011 1v3a1 1 0 01-1 1h-1v1a2 2 0 01-2 2H5a2 2 0 01-2-2v-1H2a1 1 0 01-1-1v-3a1 1 0 011-1h1a7 7 0 017-7h1V5.73A2 2 0 0112 2z"/>
                 <circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/>
@@ -1386,7 +1420,7 @@ function AppMain() {
             </button>
           </div>
           <div className="rail-divider" />
-          <div className="rail-bottom">
+          <div className="rail-bottom" role="navigation" aria-label="账户与设置">
             <button
               className="rail-user"
               data-tip="个人资料"
@@ -1394,7 +1428,7 @@ function AppMain() {
             >
               {profile.avatar ? <img src={profile.avatar} alt="" /> : avatarLetter}
             </button>
-            <button className={`rail-bottom-icon home-icon ${!['wrong-book','translation-review','analytics','ai-teacher','notes'].includes(page) && !page.startsWith('plugin:') ? 'active' : ''}`} data-tip="工作区" onClick={() => { setActiveTab('今日'); setPage('today'); }}>
+            <button className={`rail-bottom-icon home-icon ${!['today','home','practice','ai-generate','growth','wrong-book','translation-review','analytics','ai-teacher','notes','analysis','settings'].includes(page) && !page.startsWith('plugin:') ? 'active' : ''}`} data-tip="工作区" onClick={() => { setActiveTab('今日'); setPage('today'); setAnalysisLaunch(null); }}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
                 <polyline points="9 22 9 12 15 12 15 22"/>
@@ -1420,9 +1454,9 @@ function AppMain() {
                   <strong>StudyStudio</strong>
                 </div>
               </button>
-              <nav className="tabs">
-                {["今日", "学习中心", "题库练习", "AI出卷", "我的成长"].map(tab => (
-                  <button key={tab} className={`tab ${activeTab === tab ? "active" : ""}`} onClick={() => handleTabChange(tab)}>
+              <nav className="tabs" role="tablist" aria-label="学习模块">
+                {["今日", "学习中心", "AI出题", "我的成长"].map(tab => (
+                  <button key={tab} role="tab" aria-selected={activeTab === tab} className={`tab ${activeTab === tab ? "active" : ""}`} onClick={() => handleTabChange(tab)}>
                     {tab}
                   </button>
                 ))}
@@ -1487,10 +1521,10 @@ function AppMain() {
                     </div>
                   )}
                 </div>
-                <button className="theme-toggle" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
+                <button className="theme-toggle" aria-label="切换深浅色" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
                   {theme === "light" ? "☾" : "☀"}
                 </button>
-                <button className="settings-btn" onClick={() => openSettings("ai")}> 
+                <button className="settings-btn" aria-label="系统设置" onClick={() => openSettings("ai")}> 
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
                   </svg>
@@ -1499,17 +1533,15 @@ function AppMain() {
             </div>
           </header>
 
-          <div className="workspace-body">
+          <div className="workspace-body" ref={contentScrollRef}>
             <PageView key={page === "materials" || page === "practice" ? "library" : page} className={page === "import" ? "is-hidden" : page === "analysis" ? "is-analysis-page" : ""}>
               {page === "today" ? (
                 <Today
                   key={`today-${dataRev}`}
                   onStartDrill={() => { setActiveTab('题库练习'); setPage('practice'); }}
-                  onStartVocab={(item) => {
-                    const config = item?.config || {};
-                    setActiveTab('题库练习');
-                    // 旧模板遗留 source=xuanci（行测选词填空）；统一回落到考研英语
-                    handleStartPractice(config.category || 'english', config.subCategory || 'all', { questionCount: 15, mode: 'practice', shuffle: true });
+                  onStartVocab={() => {
+                    // 词语积累=英语词汇学习：进入英语「学习复习（背单词）」，不应触发题目练习（会导致查空弹「暂无题目」）
+                    openEnglishMode('review');
                   }}
                   onStartEssay={() => { setActiveTab('题库练习'); setPage('practice'); }}
                   onOpenNotes={() => { setActiveTab(''); setPage('notes'); }}
@@ -1585,22 +1617,15 @@ function AppMain() {
               ) : page.startsWith("plugin:") ? (
                 (() => {
                   const pluginTabId = page.slice("plugin:".length);
+                  // 宿主内置页（历史遗留的英语学习页）优先；其余一律走外置插件运行时
                   const TabView = PLUGIN_TAB_PAGES[pluginTabId];
                   if (TabView) return <TabView />;
-                  return (
-                    <div className="page-view">
-                      <div style={{ maxWidth: 560, margin: "96px auto", textAlign: "center", color: "var(--muted)", padding: "0 24px" }}>
-                        <div style={{ width: 56, height: 56, borderRadius: 16, background: "var(--accent-soft)", color: "var(--accent-ink)", display: "grid", placeItems: "center", margin: "0 auto 18px", fontSize: 22, fontWeight: 700 }}>
-                          {Array.from(pluginTabId)[0]}
-                        </div>
-                        <h2 style={{ fontSize: 18, color: "var(--text)", margin: "0 0 8px" }}>该插件暂无学习页</h2>
-                        <p style={{ fontSize: 13.5, lineHeight: 1.7 }}>插件「{pluginTabId}」声明了学习入口，但学习页面需要随应用一起提供。可在「设置 → 学科插件」查看说明或停用该入口。</p>
-                      </div>
-                    </div>
-                  );
+                  return <PluginPage pluginId={pluginTabId} />;
                 })()
               ) : page === "translation-review" ? (
-                <EnglishHome entry={englishEntry} />
+                /* 英语学习页已外置：页面代码来自插件目录 web/plugin.js，经 plugin:// 运行时加载。
+                   保留 translation-review 路由名，兼容今日待办 / 错题本等既有跳转。 */
+                <PluginPage pluginId="english-learning" entry={englishEntry} />
               ) : page === "wrong-book" ? (
                 <WrongBook
                   onRedo={handleStartWrongRedo}
@@ -2353,9 +2378,9 @@ export function OriginalHomePage({ onGoAIGenerate, onOpenPractice, onOpenWrongBo
           <div className="breadcrumb" style={{ margin: 0, fontSize: 11, color: "var(--muted)" }}>学习中心 &gt; 刷题</div>
           <div className="home-main-title-row">
             <h2>刷题</h2>
-            <button onClick={() => onGoAIGenerate?.()} title="去 AI 出卷" className="home-inline-action">
+            <button onClick={() => onGoAIGenerate?.()} title="去 AI 出题" className="home-inline-action">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14"/></svg>
-              AI 出卷
+              AI出题
             </button>
           </div>
         </header>

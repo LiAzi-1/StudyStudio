@@ -5,6 +5,12 @@ const VARIANTS = {
   secondary: "ui-btn--secondary",
   ghost: "ui-btn--ghost",
   danger: "ui-btn--danger",
+  success: "ui-btn--success",
+  warning: "ui-btn--warning",
+  outline: "ui-btn--outline",
+  "success-outline": "ui-btn--success-outline",
+  "warning-outline": "ui-btn--warning-outline",
+  "danger-outline": "ui-btn--danger-outline",
 };
 
 const SIZES = {

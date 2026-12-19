@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import { getRoleSettings, isRoleConfigured } from "../store/aiSettings.js";
+import UiStatCard from "../components/ui/StatCard.jsx";
+import Sticker from "../components/Sticker.jsx";
 
 const CN = {
   yanyu: "言语理解",
@@ -50,26 +52,15 @@ const ICONS = {
 function CategoryRow({ name, pct, done, total, color, bg, rank, completion, onPractice }) {
   const rankColors = ["var(--warning)","#8f99ad","#b58b63"];
   return (
-    <button type="button" onClick={onPractice} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", background: "transparent", border: "none", padding: 0, cursor: onPractice ? "pointer" : "default", textAlign: "left" }}>
-      <span style={{
-        width: 18, height: 18, borderRadius: "50%", flexShrink: 0,
-        display: "flex", alignItems: "center", justifyContent: "center",
-        fontSize: 10, fontWeight: 800, fontStyle: "italic",
-        color: rank < 3 ? rankColors[rank] : "var(--muted)",
-      }}>{rank + 1}</span>
-      <span style={{ fontSize: 12, fontWeight: 500, width: 62, flexShrink: 0, color: "var(--text)" }}>
-        {name}
-      </span>
-      <div style={{ flex: 1, height: 5, background: "var(--neutral-soft-bg)", borderRadius: 10, overflow: "hidden" }}>
-        <div style={{
-          width: `${pct}%`, height: "100%",
-          background: color,
-          borderRadius: 10, transition: "width 0.8s cubic-bezier(0.4,0,0.2,1)"
-        }}/>
+    <button type="button" onClick={onPractice} className="an-cat-row" style={{ cursor: onPractice ? "pointer" : "default" }}>
+      <span className="an-cat-rank" style={{ color: rank < 3 ? rankColors[rank] : "var(--muted)" }}>{rank + 1}</span>
+      <span className="an-cat-name">{name}</span>
+      <div className="an-cat-bar">
+        <div className="an-cat-fill" style={{ width: `${pct}%`, background: color }} />
       </div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 5, flexShrink: 0, minWidth: 110, justifyContent: "flex-end" }}>
-        <span style={{ fontSize: 13, fontWeight: 700, fontFamily: "monospace", color }}>{pct}%</span>
-        <span style={{ fontSize: 10, color: "var(--muted)", fontFamily: "monospace" }}>{done}/{total} · 完{completion || 0}%</span>
+      <div className="an-cat-meta">
+        <span className="an-cat-pct" style={{ color }}>{pct}%</span>
+        <span className="an-cat-sub">{done}/{total} · 完{completion || 0}%</span>
       </div>
     </button>
   );
@@ -78,19 +69,14 @@ function CategoryRow({ name, pct, done, total, color, bg, rank, completion, onPr
 // ─── Stat card ───────────────────────────────────────────────────────────────
 function StatCard({ label, value, unit, icon, color, note }) {
   return (
-    <div className="stat-metric">
-      <div className="stat-metric-top">
-        <span>{label}</span>
-        <span className="stat-metric-icon" style={{ color }}>
-          <Icon path={icon} size={13} color={color} sw={2} />
-        </span>
-      </div>
-      <div className="stat-metric-value">
-        <strong>{value}</strong>
-        {unit && <span>{unit}</span>}
-      </div>
-      {note && <span className="stat-metric-note" style={{ color }}>{note}</span>}
-    </div>
+    <UiStatCard
+      className="stat-metric an-stat"
+      label={label}
+      value={value}
+      unit={unit}
+      icon={<Icon path={icon} size={13} color={color} sw={2} />}
+      hint={note ? <span style={{ color }}>{note}</span> : null}
+    />
   );
 }
 
@@ -115,22 +101,14 @@ function DonutRing({ pct, size = 72, stroke = 7, color = "var(--accent)", track 
 }
 
 // ─── Section header ───────────────────────────────────────────────────────────
-function SectionHead({ icon, title, iconColor = "var(--accent)", iconBg = "var(--accent-soft-bg)", action }) {
+function SectionHead({ icon, title, iconColor = "var(--accent)", action }) {
   return (
-    <div style={{
-      display: "flex", alignItems: "center", justifyContent: "space-between",
-      paddingBottom: 10, borderBottom: "1px solid var(--line)", marginBottom: 4,
-    }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-        <div style={{
-          width: 22, height: 22, borderRadius: 6, background: "transparent",
-          display: "grid", placeItems: "center", color: iconColor, flexShrink: 0,
-        }}>
-          <Icon path={icon} size={12} color={iconColor} sw={2} />
-        </div>
-        <h3 style={{ fontSize: 13, fontWeight: 600, margin: 0, color: "var(--text)" }}>{title}</h3>
+    <div className="an-sechead">
+      <div className="an-sechead-title">
+        <Icon path={icon} size={13} color={iconColor} sw={2} />
+        <span>{title}</span>
       </div>
-      {action}
+      {action || null}
     </div>
   );
 }
@@ -141,22 +119,22 @@ function StackedBar({ correct, wrong, total }) {
   const pctW = total > 0 ? (wrong / total) * 100 : 0;
   return (
     <div>
-      <div style={{ display: "flex", height: 8, borderRadius: 8, overflow: "hidden", gap: 2 }}>
+      <div style={{ display: "flex", height: 10, borderRadius: 8, overflow: "hidden", gap: 2 }}>
         <div style={{ width: `${pctC}%`, background: "var(--success)", borderRadius: "8px 0 0 8px", transition: "width 0.8s ease" }}/>
         <div style={{ width: `${pctW}%`, background: "var(--danger)", borderRadius: "0 8px 8px 0", transition: "width 0.8s ease" }}/>
         <div style={{ flex: 1, background: "var(--neutral-soft-bg)" }}/>
       </div>
-      <div style={{ display: "flex", gap: 16, marginTop: 8 }}>
+      <div style={{ display: "flex", gap: 16, marginTop: 10, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 7, height: 7, borderRadius: 2, background: "var(--success)", flexShrink: 0 }}/>
+          <span style={{ width: 8, height: 8, borderRadius: 2, background: "var(--success)", flexShrink: 0 }}/>
           <span style={{ fontSize: 11, color: "var(--muted)" }}>正确 <b style={{ color: "var(--text)" }}>{correct}</b></span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 7, height: 7, borderRadius: 2, background: "var(--danger)", flexShrink: 0 }}/>
+          <span style={{ width: 8, height: 8, borderRadius: 2, background: "var(--danger)", flexShrink: 0 }}/>
           <span style={{ fontSize: 11, color: "var(--muted)" }}>错误 <b style={{ color: "var(--text)" }}>{wrong}</b></span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 7, height: 7, borderRadius: 2, background: "var(--neutral-soft-bg)", flexShrink: 0 }}/>
+          <span style={{ width: 8, height: 8, borderRadius: 2, background: "var(--neutral-soft-bg)", flexShrink: 0 }}/>
           <span style={{ fontSize: 11, color: "var(--muted)" }}>未做 <b style={{ color: "var(--text)" }}>{Math.max(0, total - correct - wrong)}</b></span>
         </div>
       </div>
@@ -177,6 +155,7 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
   const [diagnosis, setDiagnosis] = useState("");
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [diagnosisError, setDiagnosisError] = useState("");
+  const [reportBusy, setReportBusy] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -203,10 +182,10 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
     })();
   }, []);
 
-  const totalPossible  = categories.reduce((sum, c) => sum + c.total, 0);
-  const totalDone      = categories.reduce((sum, c) => sum + (c.done || 0), 0);
-  const completionRate = totalPossible > 0 ? Math.round((totalDone / totalPossible) * 100) : 0;
-  const unanswered     = Math.max(0, totalPossible - stats.correctCount - stats.wrongCount);
+  const totalPossible  = useMemo(() => categories.reduce((sum, c) => sum + c.total, 0), [categories]);
+  const totalDone      = useMemo(() => categories.reduce((sum, c) => sum + (c.done || 0), 0), [categories]);
+  const completionRate = useMemo(() => (totalPossible > 0 ? Math.round((totalDone / totalPossible) * 100) : 0), [totalPossible, totalDone]);
+  const unanswered     = useMemo(() => Math.max(0, totalPossible - stats.correctCount - stats.wrongCount), [totalPossible, stats.correctCount, stats.wrongCount]);
 
   // —— 英语词库复习（来自英语学习插件独立库）——
   const ENGLISH_CAT_LABELS = { new: "生词", rare: "生僻", writing: "写作", phrase: "短语" };
@@ -215,7 +194,7 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
     ? englishStats.accuracy
     : null;
 
-  const radarData = categories
+  const radarData = useMemo(() => categories
     .map((c, i) => {
       const mastery = (typeof c.accuracy === 'number' && c.answered > 0)
         ? c.accuracy
@@ -232,15 +211,15 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
         ...SPECTRUM[i % SPECTRUM.length],
       };
     })
-    .sort((a, b) => a.pct - b.pct);
+    .sort((a, b) => a.pct - b.pct), [categories]);
 
   /* ──── Card data arrays ──── */
-  const summaryCards = [
+  const summaryCards = useMemo(() => [
     { label: "题库总量",   value: totalPossible.toLocaleString(), unit: "道", icon: ICONS.book,  ...PALETTES.accent },
     { label: "已练习量",   value: totalDone.toLocaleString(),     unit: "道", icon: ICONS.flash, note: `完成度 ${completionRate}%`, ...PALETTES.info },
     { label: "综合正确率", value: `${stats.accuracy}`,            unit: "%",  icon: ICONS.check, note: `正确 ${stats.correctCount} 道`, ...PALETTES.success },
     { label: "待攻克题目", value: stats.wrongCount.toLocaleString(), unit: "道", icon: ICONS.cross, note: "错误 / 跳过", ...PALETTES.danger },
-  ];
+  ], [totalPossible, totalDone, completionRate, stats.accuracy, stats.correctCount, stats.wrongCount]);
   const aiReady = isRoleConfigured("assistant") && Boolean(window.openexam?.ai);
 
   const handleGenerateDiagnosis = async () => {
@@ -285,36 +264,82 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
     }
   };
 
+  // W11 报告 PDF：把当前分析数据渲染成自包含 HTML，交给主进程打印成 PDF
+  const handleExportReportPdf = async () => {
+    if (!window.openexam?.report?.exportPdf) {
+      window.alert?.("当前环境暂不支持导出 PDF。");
+      return;
+    }
+    setReportBusy(true);
+    try {
+      const rows = radarData
+        .map((d) => `<tr><td>${d.name}</td><td>${d.done}/${d.total}</td><td>${d.pct}%</td></tr>`)
+        .join("");
+      const enBlock = hasEnglish
+        ? `<h2>英语词库复习</h2><ul><li>词条总量：${englishStats.total} 张</li><li>今日复习：${englishStats.reviewedToday || 0} 张</li><li>到期：${englishStats.dueCount || 0} 张</li><li>错词：${englishStats.wrongCount || 0} 张</li></ul>`
+        : "";
+      const safeDiagnosis = diagnosis ? `<h2>AI 诊断</h2><p style="white-space:pre-wrap;font-size:13px;">${diagnosis.replace(/</g, "&lt;")}</p>` : "";
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>学习分析报告</title>
+        <style>body{font-family:-apple-system,Segoe UI,Microsoft YaHei,sans-serif;color:#1f2937;padding:32px;}
+        h1{font-size:22px;margin:0 0 4px;} h2{font-size:15px;margin-top:22px;border-bottom:1px solid #e5e7eb;padding-bottom:6px;}
+        .cards{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;} .card{border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px;min-width:120px;}
+        .card b{display:block;font-size:20px;margin-top:2px;} table{border-collapse:collapse;width:100%;margin-top:8px;}
+        td,th{border:1px solid #e5e7eb;padding:6px 8px;font-size:13px;text-align:left;} .muted{color:#6b7280;font-size:12px;}</style>
+        </head><body>
+        <h1>学习分析报告</h1><p class="muted">生成时间：${new Date().toLocaleString()}</p>
+        <div class="cards">
+          <div class="card"><span class="muted">题库总量</span><b>${totalPossible}</b></div>
+          <div class="card"><span class="muted">已练习</span><b>${totalDone}</b></div>
+          <div class="card"><span class="muted">综合正确率</span><b>${stats.accuracy}%</b></div>
+          <div class="card"><span class="muted">待攻克</span><b>${stats.wrongCount}</b></div>
+        </div>
+        <h2>各板块掌握度</h2>
+        <table><thead><tr><th>板块</th><th>已练/总量</th><th>正确率</th></tr></thead><tbody>${rows || '<tr><td colspan="3">暂无数据</td></tr>'}</tbody></table>
+        ${enBlock}${safeDiagnosis}
+        </body></html>`;
+      const res = await window.openexam.report.exportPdf({ html, defaultFileName: `学习报告-${new Date().toISOString().slice(0, 10)}.pdf` });
+      if (res && res.success === false && !res.canceled) {
+        window.alert?.(`导出失败：${res.error || "未知错误"}`);
+      }
+    } catch (error) {
+      window.alert?.(`导出失败：${error?.message || error}`);
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   return (
     <section className="main-panel analytics-page">
       {/* ── Page Header ── */}
       <header className="analytics-head">
         <div className="analytics-head-left">
           <div className="analytics-crumb">我的 › 分析报告</div>
-          <div className="analytics-title-row">
-            <div className="analytics-mark">
-              <Icon path={ICONS.bar} size={14} color="#fff" sw={2} />
-            </div>
-            <h2 className="page-heading">分析报告</h2>
+          <div className="an-title-row">
+            <h2 className="an-title">分析报告</h2>
+            <Sticker variant="trio" shape="rect" size={72} tape rotate={-6} className="an-title-sticker" style={{ width: "250px", height: "104px" }} zoom={1.7} focus="58% 72%" />
           </div>
         </div>
 
         {/* Header stats pills */}
         <div className="analytics-pills">
           {[
-            { label: "总进度", val: `${completionRate}%`, color: "var(--accent)", bg: "var(--accent-soft-bg)", border: "var(--accent-border-soft)" },
+            { label: "总进度", val: `${completionRate}%`, color: "var(--accent-strong)", bg: "var(--accent-soft-bg)", border: "var(--accent-border-soft)" },
             { label: "正确率", val: `${stats.accuracy}%`, color: "var(--success)", bg: "var(--success-soft)", border: "var(--success-border)" },
           ].map(p => (
-            <div key={p.label} style={{
-              display: "flex", alignItems: "center", gap: 6,
-              background: p.bg, borderRadius: 20, padding: "5px 12px",
-              border: `1px solid ${p.border || 'var(--line)'}`,
-            }}>
-              <span style={{ fontSize: 11, color: "var(--muted)" }}>{p.label}</span>
-              <span style={{ fontSize: 13, fontWeight: 700, color: p.color, fontFamily: "monospace" }}>{p.val}</span>
+            <div key={p.label} className="an-pill" style={{ background: p.bg, border: `1.5px solid ${p.border || "var(--line)"}` }}>
+              <span className="an-pill-label">{p.label}</span>
+              <span className="an-pill-val" style={{ color: p.color }}>{p.val}</span>
             </div>
           ))}
         </div>
+
+        <button
+          type="button"
+          onClick={handleExportReportPdf}
+          disabled={reportBusy}
+          className="an-export-btn"
+          style={{ opacity: reportBusy ? 0.7 : 1, cursor: reportBusy ? "wait" : "pointer" }}
+        >{reportBusy ? "导出中…" : "导出报告 PDF"}</button>
       </header>
 
       {/* ── Body ── */}
@@ -327,13 +352,24 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
           ))}
         </div>
 
+        {/* W11 跨插件学习总览：主题库 + 英语插件数据域合并呈现 */}
+        <div className="an-overview">
+          <strong className="an-overview-title">跨插件学习总览</strong>
+          <span>主题库已练 <b style={{ color: "var(--accent-strong)" }}>{totalDone}</b> 道 · 正确率 <b style={{ color: "var(--success)" }}>{stats.accuracy}%</b></span>
+          {hasEnglish ? (
+            <span>英语词库 <b style={{ color: "var(--info)" }}>{englishStats.total}</b> 张 · 今日复习 <b style={{ color: "var(--info)" }}>{englishStats.reviewedToday || 0}</b> 张 · 到期 <b style={{ color: "var(--warning)" }}>{englishStats.dueCount || 0}</b> 张</span>
+          ) : (
+            <span style={{ opacity: 0.7 }}>英语学习插件未启用或无数据</span>
+          )}
+        </div>
+
         {/* Row 1b — 英语词库复习（插件数据域） */}
         {hasEnglish && (
-          <div>
-            <SectionHead icon={ICONS.book} title="英语词库复习" iconColor="var(--info)" iconBg="var(--info-soft)"
+          <div className="an-card">
+            <SectionHead icon={ICONS.book} title="英语词库复习" iconColor="var(--info)"
               action={<span style={{ fontSize: 11, color: "var(--muted)" }}>{englishStats.deckCount || 0} 个词库 · 共 {englishStats.total} 张卡片</span>}
             />
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "var(--sp-3)", marginTop: 12 }}>
+            <div className="an-english-grid">
               <StatCard label="词条总量" value={(englishStats.total || 0).toLocaleString()} unit="张" icon={ICONS.book} {...PALETTES.accent} />
               <StatCard label="今日复习" value={(englishStats.reviewedToday || 0).toLocaleString()} unit="张" icon={ICONS.flash} note={`正确 ${englishStats.correctToday || 0} 张`} {...PALETTES.info} />
               <StatCard label="今日正确率" value={englishAccuracy === null ? "—" : englishAccuracy} unit={englishAccuracy === null ? "" : "%"} icon={ICONS.check} {...PALETTES.success} />
@@ -341,9 +377,9 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
               <StatCard label="英语错词" value={(englishStats.wrongCount || 0).toLocaleString()} unit="张" icon={ICONS.cross} note={`星标 ${englishStats.starredCount || 0}`} {...PALETTES.danger} />
             </div>
             {englishCategories && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+              <div className="an-en-chips">
                 {Object.entries(ENGLISH_CAT_LABELS).map(([k, label]) => (
-                  <span key={k} style={{ fontSize: 11, color: "var(--muted)", background: "var(--neutral-soft-bg)", borderRadius: 12, padding: "3px 10px" }}>
+                  <span key={k} className="an-en-chip">
                     {label} <b style={{ color: "var(--text)" }}>{englishCategories[k] || 0}</b>
                   </span>
                 ))}
@@ -353,7 +389,7 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
         )}
 
         {recommend.length > 0 && (
-          <div className="home-recommend analytics-recommend">
+          <div className="home-recommend analytics-recommend an-recommend">
             <div className="home-recommend-head">
               <strong>今日推荐</strong>
               <span style={{ fontSize: 11, color: "var(--muted)" }}>正确率优先</span>
@@ -379,27 +415,29 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
 
           {/* LEFT: category mastery */}
           <div className="analytics-left">
-            <SectionHead icon={ICONS.target} title="知识板块掌握度（按正确率）" iconColor="var(--accent)" iconBg="var(--accent-soft-bg)"
-              action={<span style={{ fontSize: 11, color: "var(--muted)" }}>完成度仅作参考</span>}
-            />
+            <div className="an-card">
+              <SectionHead icon={ICONS.target} title="知识板块掌握度（按正确率）" iconColor="var(--accent)"
+                action={<span style={{ fontSize: 11, color: "var(--muted)" }}>完成度仅作参考</span>}
+              />
 
-            {radarData.length === 0 ? (
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", flex: 1, gap: 8, padding: "60px 0", opacity: 0.45 }}>
-                <Icon path={ICONS.bar} size={28} color="var(--muted)" sw={1.3} />
-                <span style={{ fontSize: 12, color: "var(--muted)" }}>开始练习后将显示各板块掌握情况</span>
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                {radarData.map((d, idx) => (
-                  <CategoryRow key={d.name} rank={idx} {...d} onPractice={() => onStartPractice?.(d.category)} />
-                ))}
-              </div>
-            )}
+              {radarData.length === 0 ? (
+                <div className="an-empty">
+                  <Icon path={ICONS.bar} size={28} color="var(--muted)" sw={1.3} />
+                  <span>开始练习后将显示各板块掌握情况</span>
+                </div>
+              ) : (
+                <div className="an-cat-list">
+                  {radarData.map((d, idx) => (
+                    <CategoryRow key={d.name} rank={idx} {...d} onPractice={() => onStartPractice?.(d.category)} />
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Stacked answer distribution */}
-            <div style={{ marginTop: 8 }}>
-              <SectionHead icon={ICONS.trend} title="答题分布总览" iconColor="var(--info)" iconBg="var(--info-soft)" />
-              <div style={{ marginTop: 12 }}>
+            <div className="an-card">
+              <SectionHead icon={ICONS.trend} title="答题分布总览" iconColor="var(--info)" />
+              <div style={{ marginTop: 14 }}>
                 <StackedBar
                   correct={stats.correctCount}
                   wrong={stats.wrongCount}
@@ -413,8 +451,8 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
           <div className="analytics-right">
 
             {/* Donut trio */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <SectionHead icon={ICONS.pie} title="核心指标" iconColor="var(--warning)" iconBg="var(--warning-soft)" />
+            <div className="an-card">
+              <SectionHead icon={ICONS.pie} title="核心指标" iconColor="var(--warning)" />
               <div className="analytics-donut-trio">
                 {[
                   { pct: completionRate,   color: "var(--accent)", track: "var(--accent-soft-bg)", label: "完成度" },
@@ -436,14 +474,14 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
             </div>
 
             {/* Stats breakdown */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <SectionHead icon={ICONS.flash} title="答题明细" iconColor="var(--success)" iconBg="var(--success-soft)" />
+            <div className="an-card">
+              <SectionHead icon={ICONS.flash} title="答题明细" iconColor="var(--success)" />
               <div className="analytics-breakdown">
                 {[
                   { label: "正确解答", val: stats.correctCount, unit: "道", color: "var(--success)", icon: ICONS.check },
                   { label: "错误 / 跳过", val: stats.wrongCount, unit: "道", color: "var(--danger)", icon: ICONS.cross },
                   { label: "尚未练习", val: unanswered, unit: "道", color: "var(--muted)", icon: ICONS.clock },
-                  { label: "总做题量", val: stats.totalDone, unit: "道", color: "var(--accent)", icon: ICONS.trend, bold: true },
+                  { label: "总做题量", val: stats.totalDone, unit: "道", color: "var(--accent-strong)", icon: ICONS.trend, bold: true },
                 ].map((row) => (
                   <div key={row.label} className="analytics-breakdown-row">
                     <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
@@ -455,7 +493,7 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
                     <span
                       className="analytics-number"
                       style={{
-                        fontSize: row.bold ? 14 : 13,
+                        fontSize: row.bold ? 15 : 14,
                         fontWeight: row.bold ? 700 : 600,
                         color: row.color,
                       }}
@@ -468,18 +506,18 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
             </div>
 
             {/* AI terminal */}
-            <div className="analytics-terminal">
-              <SectionHead icon={ICONS.chat} title="AI 智能诊断" iconColor="var(--category-shuliang)" iconBg="var(--neutral-soft-bg)" />
-              <div className="analytics-terminal-output">
+            <div className="an-card an-card--terminal">
+              <SectionHead icon={ICONS.chat} title="AI 智能诊断" iconColor="var(--category-shuliang)" />
+              <div className="an-terminal-output">
                 {diagnosisLoading ? (
                   <div style={{ opacity: 0.85 }}>
-                    <span style={{ color: "var(--accent)", fontWeight: 600 }}>[SYSTEM]</span> 正在生成诊断...
+                    <span style={{ color: "var(--accent-strong)", fontWeight: 600 }}>[SYSTEM]</span> 正在生成诊断...
                   </div>
                 ) : diagnosis ? (
                   <div style={{ whiteSpace: "pre-wrap", color: "var(--text)", lineHeight: 1.7 }}>{diagnosis}</div>
                 ) : diagnosisError ? (
                   <div style={{ color: "var(--danger)", lineHeight: 1.7 }}>
-                    <span style={{ color: "var(--accent)", fontWeight: 600 }}>[ERROR]</span> {diagnosisError}
+                    <span style={{ color: "var(--accent-strong)", fontWeight: 600 }}>[ERROR]</span> {diagnosisError}
                   </div>
                 ) : (
                   <div style={{ opacity: 0.7 }}>
@@ -487,8 +525,8 @@ export default function Analytics({ onOpenSettings, onStartRecommend, onStartPra
                     &gt; 已接入当前统计与分类掌握度。
                   </div>
                 )}
-                <div className="analytics-diagnosis-cta" onClick={handleGenerateDiagnosis}>
-                  <Icon path={<path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0zM12 9v4M12 17h.01"/>} size={11} color="var(--accent)" sw={2} />
+                <div className="an-diagnosis-cta" onClick={handleGenerateDiagnosis}>
+                  <Icon path={<path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0zM12 9v4M12 17h.01"/>} size={11} color="var(--accent-strong)" sw={2} />
                   {aiReady ? (diagnosis ? "重新生成诊断" : "生成智能诊断") : "前往设置 / Settings"}
                 </div>
               </div>

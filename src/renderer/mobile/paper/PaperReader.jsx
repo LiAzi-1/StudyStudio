@@ -1193,6 +1193,7 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
               onSelect={(mark) => { setActiveMarkId(mark.id); openMarkFloat(mark); }}
               onSaved={onMarkSaved}
               onRemoved={onMarkRemoved}
+              onChanged={async () => { await refreshBlock(); }}
               onOpenSentence={(sentence) => openSentenceFloat(sentence)}
               onStartPractice={(sentence) => { setPracticeTarget(sentence || null); setPracticeOpen(true); }}
               onClose={() => setSideOpen(false)}
@@ -1247,6 +1248,7 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
             <MarkDetail
               mark={resolveFloatMark(panel)}
               onSaved={onMarkSaved}
+              onChanged={async () => { await refreshBlock(); }}
               onRemoved={async () => { await onMarkRemoved(); closeFloat(panel.id); }}
               onOpenSentence={openSentenceFloat}
             />

@@ -629,14 +629,25 @@ function solveNyquist(ir) {
     }
   }
   const negativeAxisCrossings = [];
+  const realAxisCrossings = [];
+  const imagAxisCrossings = [];
   for (let i = 0; i < positive.length - 1; i += 1) {
-    const a = positive[i].im;
-    const b = positive[i + 1].im;
-    if (a === null || b === null) continue;
-    if ((a === 0 || a * b < 0)) {
-      const t = a === 0 ? 0 : a / (a - b);
-      const re = positive[i].re + t * (positive[i + 1].re - positive[i].re);
-      if (re < 0) negativeAxisCrossings.push({ omega: roundSig(positive[i].omega, 6), re: roundSig(re, 6) });
+    const a = positive[i];
+    const b = positive[i + 1];
+    if (a.im === null || b.im === null || a.re === null || b.re === null) continue;
+    // 实轴交点：Im 变号（曲线穿过实轴，交点虚部为 0）
+    if (a.im !== 0 && a.im * b.im < 0) {
+      const t = a.im / (a.im - b.im);
+      const re = a.re + t * (b.re - a.re);
+      const point = { omega: roundSig(a.omega, 6), re: roundSig(re, 6), im: 0 };
+      realAxisCrossings.push(point);
+      if (re < 0) negativeAxisCrossings.push({ omega: point.omega, re: point.re });
+    }
+    // 虚轴交点：Re 变号（曲线穿过虚轴，交点实部为 0）
+    if (a.re !== 0 && a.re * b.re < 0) {
+      const t = a.re / (a.re - b.re);
+      const im = a.im + t * (b.im - a.im);
+      imagAxisCrossings.push({ omega: roundSig(a.omega, 6), re: 0, im: roundSig(im, 6) });
     }
   }
   const summary = [
@@ -676,6 +687,8 @@ function solveNyquist(ir) {
       criticalPoint: { re: -1, im: 0 },
       unitCircleCrossings,
       negativeAxisCrossings,
+      realAxisCrossings,
+      imagAxisCrossings,
       axisPoles,
       winding: { N: winding.N, uncertain: winding.uncertain },
       criticalPass,
@@ -780,17 +793,19 @@ function solveRootLocus(ir) {
   const openLoopPoles = openLoopPolesResult.ok ? openLoopPolesResult.roots : [];
   const openLoopZeros = openLoopZerosResult.ok ? openLoopZerosResult.roots : [];
   let branchCount = Math.max(1, tf.den.length - 1, tf.num.length - 1);
+  // 每条分支各自记住“上一个根”，逐步跟随最近的当前根。
+  // 不能把“排序后的下标”当作分支号：复根在上下半平面的排序会抖动，那样会让同一条分支在 +j / −j 之间来回跳，
+  // 画出来就变成一坨填充的“叶子”而不是两条光滑对称的分支。
+  let branchLast = sortRoots(openLoopPoles.slice());
+  if (!branchLast.length) {
+    const first = polyRoots(charPolyForK(tf, kMin), { strict: false });
+    branchLast = first.ok ? sortRoots(first.roots.slice()) : [];
+  }
+  branchCount = branchLast.length || branchCount;
   const branches = [];
   for (let i = 0; i < branchCount; i += 1) {
-    branches.push({ index: i, startPole: openLoopPoles[i] || null, points: [], breaks: [] });
+    branches.push({ index: i, startPole: branchLast[i] || null, points: [], breaks: [] });
   }
-  let previousRoots = openLoopPoles.length === branchCount ? openLoopPoles.slice() : [];
-  if (!previousRoots.length) {
-    const first = polyRoots(charPolyForK(tf, kMin), { strict: false });
-    previousRoots = first.ok ? first.roots.slice() : [];
-  }
-  previousRoots = sortRoots(previousRoots);
-  branchCount = previousRoots.length || branchCount;
   let failed = 0;
   const axisCrossings = [];
   const breakaways = [];
@@ -804,17 +819,18 @@ function solveRootLocus(ir) {
       });
       return;
     }
-    const roots = sortRoots(result.roots);
-    if (!previousRoots.length) {
-      previousRoots = roots.slice();
+    const roots = result.roots;
+    if (!branchLast.length) {
+      branchLast = sortRoots(roots.slice());
       if (step === 0) {
-        roots.forEach((root, index) => {
+        branchLast.forEach((root, index) => {
           if (branches[index]) branches[index].points.push({ K: 0, re: roundSig(root.re, 6), im: roundSig(root.im, 6) });
         });
       }
       return;
     }
-    const mapping = matchRoots(previousRoots, roots);
+    // mapping[branchIndex] = 该分支本步匹配到的当前根下标（分支顺序 = branchLast 顺序，稳定）
+    const mapping = matchRoots(branchLast, roots);
     mapping.forEach((rootIndex, branchIndex) => {
       if (rootIndex < 0 || !branches[branchIndex]) return;
       const root = roots[rootIndex];
@@ -824,13 +840,11 @@ function solveRootLocus(ir) {
           const denom = previous.re - root.re;
           const t = Math.abs(denom) < TOL.identity ? 0 : previous.re / denom;
           const kc = previous.K + t * (k - previous.K);
-          if (true) {
-            axisCrossings.push({
-              K: roundSig(kc, 6),
-              re: 0,
-              im: roundSig(root.im, 6),
-            });
-          }
+          axisCrossings.push({
+            K: roundSig(kc, 6),
+            re: 0,
+            im: roundSig(root.im, 6),
+          });
         }
         if (Math.abs(previous.im) > TOL.dupGap && Math.abs(root.im) < TOL.dupGap) {
           breakaways.push({ K: roundSig(k, 6), re: roundSig(root.re, 6), im: 0, type: 'split' });
@@ -841,8 +855,8 @@ function solveRootLocus(ir) {
         re: roundSig(root.re, 6),
         im: roundSig(root.im, 6),
       });
+      branchLast[branchIndex] = { re: root.re, im: root.im };
     });
-    previousRoots = roots;
   });
   const failRatio = samples ? failed / samples : 0;
   if (failRatio > TOL.rootFailRatio) {

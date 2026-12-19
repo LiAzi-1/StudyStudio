@@ -27,8 +27,9 @@ export default function StepChart({ diagram, width = 760, height = 400 }) {
   const yMax = finiteY.length ? Math.max(...finiteY) : 1;
   const yMin = finiteY.length ? Math.min(...finiteY) : 0;
   const xScale = makeScale({ domain: [0, tMax], range: [56, width - 24], type: 'linear' });
+  const yBounds = padBounds({ min: Math.min(0, yMin), max: Math.max(1, yMax), padding: 0.12 });
   const yScale = makeScale({
-    domain: padBounds({ min: Math.min(0, yMin), max: Math.max(1, yMax), padding: 0.12 }),
+    domain: [yBounds.min, yBounds.max],
     range: [height - 34, 24],
     type: 'linear',
   });

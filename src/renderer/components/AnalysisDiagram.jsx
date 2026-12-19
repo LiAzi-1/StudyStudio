@@ -19,9 +19,44 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 const WIDTH = 520;
 const HEIGHT = 340;
 
+/**
+ * 当全部节点都给了有限的 x/y 时，按给定坐标等比铺满画布——等效电路这类有明确结构
+ * 的图（变压器 T 型、Π 型等）才能画成可读的原理图；环形自动排布会把串联/并联关系打乱。
+ * 坐标单位任意，内部统一缩放到视口内并居中，保持长宽比例。
+ * 任何一个节点缺坐标就返回 null，回退到原来的环形/网格排布。
+ */
+function explicitPositions(list) {
+  if (!list.length) return null;
+  const pts = list.map((node) => ({ x: Number(node.x), y: Number(node.y) }));
+  if (pts.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const pad = 56;
+  const availW = WIDTH - pad * 2;
+  const availH = HEIGHT - pad * 2;
+  const dataW = maxX - minX;
+  const dataH = maxY - minY;
+  const scaleW = dataW > 0 ? availW / dataW : Infinity;
+  const scaleH = dataH > 0 ? availH / dataH : Infinity;
+  const s = Number.isFinite(Math.min(scaleW, scaleH)) ? Math.min(scaleW, scaleH) : 1;
+  const offX = (WIDTH - dataW * s) / 2 - minX * s;
+  const offY = (HEIGHT - dataH * s) / 2 - minY * s;
+  const map = new Map();
+  list.forEach((node, index) => {
+    map.set(node.id, { x: Math.round(pts[index].x * s + offX), y: Math.round(pts[index].y * s + offY) });
+  });
+  return map;
+}
+
 function nodePositions(nodes) {
   const map = new Map();
   const list = nodes.filter((node, index) => nodes.findIndex((item) => item.id === node.id) === index);
+  const explicit = explicitPositions(list);
+  if (explicit) return explicit;
   if (list.length <= 8) {
     const radius = list.length <= 2 ? 0 : Math.min(140, 60 + list.length * 11);
     list.forEach((node, index) => {
@@ -156,6 +191,19 @@ function CircuitView({ ir, result }) {
             <text key={`bad-${index}`} x={12} y={20 + index * 14} fontSize="10" fill="var(--danger, #dc2626)">
               元件 {element?.id || index + 1} 连接不完整，未画出
             </text>
+          );
+        }
+        if (element.type === 'wire') {
+          return (
+            <line
+              key={element.id || index}
+              x1={from.x}
+              y1={from.y}
+              x2={to.x}
+              y2={to.y}
+              stroke={highlight.has(element.id) ? 'var(--accent, #2563eb)' : 'var(--line-strong, #94a3b8)'}
+              strokeWidth={highlight.has(element.id) ? 2.4 : 1.6}
+            />
           );
         }
         return <ElementSymbol key={element.id || index} element={element} from={from} to={to} highlighted={highlight.has(element.id)} />;
@@ -303,10 +351,14 @@ function OneLineView({ ir, result }) {
 }
 
 function PhasorView({ ir, result, compact = false }) {
-  const width = 500;
-  const height = 380;
-  const origin = { x: 250, y: 200 };
-  const radius = 140;
+  const width = 560;
+  const height = 470;
+  const origin = { x: 248, y: 188 };
+  const radius = 148;
+  const normalized = Boolean(result?.normalized || ir?.normalized);
+  const plotTop = 24;
+  const plotBottom = origin.y + radius + 16;
+  const contentBottom = height - 106;
   const guides = Array.isArray(ir?.guides) && ir.guides.length
     ? ir.guides
     : (Array.isArray(result?.guides) ? result.guides : []);
@@ -322,10 +374,22 @@ function PhasorView({ ir, result, compact = false }) {
     })
     .filter((item) => item.magnitude > 0);
   const reference = result?.reference || ir?.reference || { label: '参考相量', angle: 0 };
+  // 教材风格可选能力（全部 opt-in，缺省保持原有带坐标轴/图注的样式，不影响定性图与同步机图）：
+  //   showAxes=false   隐藏横纵坐标轴、箭头、0°/+90°/O 文字与虚线参考轴；
+  //   fitContent=true  按实际绘制内容裁剪 viewBox，去掉大片留白、贴合竖长版面；
+  //   showCaption=false 不把数值图注画进 SVG（改由图外「图示说明」承担）；
+  //   points           构造点（A/B/C 等）字母标注；angleArcs 显式角度弧（φ₁/φ₂）。
+  const showAxes = ir?.showAxes !== false;
+  const fitContent = ir?.fitContent === true;
+  const showCaption = ir?.showCaption !== false;
+  const pointList = Array.isArray(ir?.points)
+    ? ir.points.filter((p) => Number.isFinite(Number(p.real)) && Number.isFinite(Number(p.imag)))
+    : [];
+  const arcSpecs = Array.isArray(ir?.angleArcs) ? ir.angleArcs : null;
 
   const radiansOf = (angle) => (angle * Math.PI) / 180;
   // 每条相量都换算成「起点 + 向量终点」的直角坐标，jİX_s 这类首尾相接的相量才画得对
-  const segments = phasors.map((item) => {
+  let segments = phasors.map((item) => {
     const start = item.start && Number.isFinite(Number(item.start.real)) && Number.isFinite(Number(item.start.imag))
       ? { real: Number(item.start.real), imag: Number(item.start.imag) }
       : { real: 0, imag: 0 };
@@ -337,6 +401,28 @@ function PhasorView({ ir, result, compact = false }) {
       vector,
     };
   });
+
+  // 给定数值模式：电压(如 220V)与电流(如 5A)量级可能相差几十倍，同一条坐标轴会把小的那条压成一个点，
+  // 图里根本看不见。这里对「电压」「电流」分别按各自最大幅值缩放到同一显示长度——只改长度、不改角度，
+  // 真实的幅值与相位在下方图注与图外说明里逐条标出，保证每条相量都看得见、读得出。
+  const quantityMax = { voltage: 0, current: 0 };
+  if (!normalized) {
+    segments.forEach((item) => {
+      quantityMax[item.quantity] = Math.max(quantityMax[item.quantity] || 0, Math.hypot(item.end.real, item.end.imag));
+    });
+    const globalMax = Math.max(1e-9, quantityMax.voltage || 0, quantityMax.current || 0);
+    segments = segments.map((item) => {
+      const own = quantityMax[item.quantity] || 0;
+      const factor = own > 1e-9 ? globalMax / own : 1;
+      if (factor === 1) return item;
+      return {
+        ...item,
+        start: { real: item.start.real * factor, imag: item.start.imag * factor },
+        end: { real: item.end.real * factor, imag: item.end.imag * factor },
+        vector: { real: item.vector.real * factor, imag: item.vector.imag * factor },
+      };
+    });
+  }
 
   const extents = [1];
   segments.forEach((item) => {
@@ -377,6 +463,13 @@ function PhasorView({ ir, result, compact = false }) {
     item,
     start: toPoint(item.start.real, item.start.imag),
     end: toPoint(item.end.real, item.end.imag),
+  }));
+  // 构造点（A/B/C…）的像素位置，供顶点字母标注与内容裁剪使用
+  const pointPixels = pointList.map((p) => ({
+    ...toPoint(Number(p.real), Number(p.imag)),
+    label: p.label,
+    dx: Number.isFinite(Number(p.dx)) ? Number(p.dx) : 7,
+    dy: Number.isFinite(Number(p.dy)) ? Number(p.dy) : -6,
   }));
   const jointHeadIndexes = new Set();
   pixelSegments.forEach((a, indexA) => {
@@ -419,6 +512,79 @@ function PhasorView({ ir, result, compact = false }) {
     });
   });
 
+  // 角度标注：在「参考轴」与相量之间画圆弧，标出功率因数角 φ（U 与 I 的夹角）与功角 θ（U 与 Ė₀ 的夹角）。
+  // 圆弧从 reference.angle 起算（而不是固定的 0°），这样即使像变压器相量图那样把 U̇₁ 竖直画、
+  // Φm 水平画，φ 仍是「U 与 I 的夹角」，不会被错标成相对水平轴的角。
+  const refAngleDeg = Number(reference.angle) || 0;
+  const angleMarks = [];
+  segments.forEach((item) => {
+    if (item.dashed) return;
+    if (Math.hypot(item.start.real, item.start.imag) > 1e-6) return; // 只标从原点出发的相量
+    if (!(item.magnitude > 0) || !Number.isFinite(item.angle)) return;
+    let delta = item.angle - refAngleDeg;
+    while (delta > 180) delta -= 360;
+    while (delta <= -180) delta += 360;
+    const absRel = Math.abs(delta);
+    if (absRel < 6 || absRel > 174) return;
+    const isCurrent = item.quantity === 'current';
+    const isE0 = /[EĖ]/.test(item.label || '');
+    if (!isCurrent && !isE0) return;
+    const head = toPoint(item.end.real, item.end.imag);
+    const segLen = Math.hypot(head.x - origin.x, head.y - origin.y) || 1;
+    const arcR = Math.max(28, Math.min(segLen * 0.46, radius * 0.5));
+    const a0 = radiansOf(refAngleDeg);
+    const a1 = radiansOf(item.angle);
+    const p0 = { x: origin.x + arcR * Math.cos(a0), y: origin.y - arcR * Math.sin(a0) };
+    const p1 = { x: origin.x + arcR * Math.cos(a1), y: origin.y - arcR * Math.sin(a1) };
+    const sweep = delta > 0 ? 0 : 1;
+    const midA = (a0 + a1) / 2;
+    const labelR = arcR + 14;
+    angleMarks.push({
+      key: `${item.id || item.label}-${Math.round(item.angle)}`,
+      d: `M ${p0.x} ${p0.y} A ${arcR} ${arcR} 0 0 ${sweep} ${p1.x} ${p1.y}`,
+      color: colorOf(item),
+      labelX: origin.x + labelR * Math.cos(midA),
+      labelY: origin.y - labelR * Math.sin(midA),
+      text: `${isCurrent ? 'φ' : 'θ'}=${Math.round(absRel)}°`,
+    });
+  });
+
+  // 显式角度弧（教材式 φ₁/φ₂）：优先用数据里给的 angleArcs，此时跳过上面的自动 φ/θ 标注。
+  // 每条弧可由 fromId/toId（引用相量 id）或 fromAngle/toAngle（直接给角度）确定两端方向。
+  const explicitArcs = [];
+  if (arcSpecs) {
+    angleMarks.length = 0;
+    const byId = new Map(segments.map((s) => [s.id, s]));
+    arcSpecs.forEach((spec) => {
+      const fromSeg = spec.fromId ? byId.get(spec.fromId) : null;
+      const toSeg = spec.toId ? byId.get(spec.toId) : null;
+      const fromAngle = fromSeg ? Number(fromSeg.angle) : Number(spec.fromAngle);
+      const toAngle = toSeg ? Number(toSeg.angle) : Number(spec.toAngle);
+      if (!Number.isFinite(fromAngle) || !Number.isFinite(toAngle)) return;
+      let delta = toAngle - fromAngle;
+      while (delta > 180) delta -= 360;
+      while (delta <= -180) delta += 360;
+      const arcR = Number(spec.radius) > 0 ? Number(spec.radius) : 42;
+      const a0 = radiansOf(fromAngle);
+      const a1 = radiansOf(toAngle);
+      const p0 = { x: origin.x + arcR * Math.cos(a0), y: origin.y - arcR * Math.sin(a0) };
+      const p1 = { x: origin.x + arcR * Math.cos(a1), y: origin.y - arcR * Math.sin(a1) };
+      const sweep = delta > 0 ? 0 : 1;
+      const midA = a0 + radiansOf(delta) / 2;
+      const labelR = arcR + 13;
+      const labelPt = { x: origin.x + labelR * Math.cos(midA), y: origin.y - labelR * Math.sin(midA) };
+      explicitArcs.push({
+        key: `${spec.fromId || spec.fromAngle}-${spec.toId || spec.toAngle}`,
+        d: `M ${p0.x} ${p0.y} A ${arcR} ${arcR} 0 0 ${sweep} ${p1.x} ${p1.y}`,
+        color: spec.color || 'var(--muted, #64748b)',
+        labelX: labelPt.x,
+        labelY: labelPt.y,
+        text: spec.label || '',
+        pts: [p0, p1, labelPt],
+      });
+    });
+  }
+
   // 标签避让：先给每个箭头找候选位置，放不下就换位，并用引线指回箭头
   const labelFont = compact ? 8.4 : 9.6;
   const occupied = [];
@@ -439,9 +605,29 @@ function PhasorView({ ir, result, compact = false }) {
     occupied.push({ left: badge.x - 9, top: badge.y - 9, right: badge.x + 9, bottom: badge.y + 9 });
   });
   // 坐标轴两端的短标记也纳入避让
-  occupied.push({ left: width - 34, top: origin.y - 18, right: width - 4, bottom: origin.y - 2 });
-  occupied.push({ left: origin.x + 2, top: 14, right: origin.x + 42, bottom: 30 });
-  occupied.push({ left: origin.x - 16, top: origin.y + 4, right: origin.x - 2, bottom: origin.y + 17 });
+  if (showAxes) {
+    occupied.push({ left: width - 34, top: origin.y - 18, right: width - 4, bottom: origin.y - 2 });
+    occupied.push({ left: origin.x + 2, top: 14, right: origin.x + 42, bottom: 30 });
+    occupied.push({ left: origin.x - 16, top: origin.y + 4, right: origin.x - 2, bottom: origin.y + 17 });
+  }
+  // 箭杆本身也作为避让障碍：沿每条相量每隔约 12px 放一个小方块，
+  // 避免相量名称压在箭头上（首尾相接处尤其明显，如 Ė₀ 与 jİX_s）。
+  pixelSegments.forEach(({ start, end }) => {
+    const len = Math.hypot(end.x - start.x, end.y - start.y) || 1;
+    const steps = Math.max(1, Math.round(len / 12));
+    for (let k = 0; k <= steps; k += 1) {
+      const px = start.x + (end.x - start.x) * (k / steps);
+      const py = start.y + (end.y - start.y) * (k / steps);
+      occupied.push({ left: px - 4, top: py - 4, right: px + 4, bottom: py + 4 });
+    }
+  });
+  // 构造点字母（A/B/C…）与显式角度弧标签也作为障碍，避免相量名称压到它们
+  pointPixels.forEach((p) => {
+    occupied.push({ left: p.x + p.dx - 2, top: p.y + p.dy - 10, right: p.x + p.dx + 12, bottom: p.y + p.dy + 5 });
+  });
+  explicitArcs.forEach((arc) => {
+    if (arc.text) occupied.push({ left: arc.labelX - 12, top: arc.labelY - 10, right: arc.labelX + 12, bottom: arc.labelY + 6 });
+  });
   const overlaps = (a, b) => !(a.right + 2 < b.left || a.left - 2 > b.right || a.bottom + 2 < b.top || a.top - 2 > b.bottom);
   const candidates = [
     { dx: 10, dy: -4, anchor: 'start' },
@@ -460,7 +646,7 @@ function PhasorView({ ir, result, compact = false }) {
     { at: 'mid', dx: 0, dy: -20, anchor: 'middle' },
   ];
   const labelLayout = segments.map((item, index) => ({ item, index }))
-    .filter(({ item }) => !item.dashed || item.source === 'assistant')
+    .filter(({ item }) => Boolean(item.label))
     .map(({ item, index }) => {
     const head = toPoint(item.end.real, item.end.imag);
     const tail = toPoint(item.start.real, item.start.imag);
@@ -479,7 +665,7 @@ function PhasorView({ ir, result, compact = false }) {
           ? anchorAt.x + candidate.dx - boxWidth
           : anchorAt.x + candidate.dx - boxWidth / 2;
       const baseline = anchorAt.y + candidate.dy;
-      if (boxLeft < 2 || boxLeft + boxWidth > width - 2 || baseline - boxHeight < 14 || baseline > height - 30) continue;
+      if (boxLeft < 2 || boxLeft + boxWidth > width - 2 || baseline - boxHeight < 14 || baseline > contentBottom) continue;
       const box = { left: boxLeft, top: baseline - boxHeight + 3, right: boxLeft + boxWidth, bottom: baseline + 3 };
       if (occupied.some((used) => overlaps(box, used))) continue;
       const textX = candidate.anchor === 'start' ? boxLeft : candidate.anchor === 'end' ? boxLeft + boxWidth : boxLeft + boxWidth / 2;
@@ -490,7 +676,7 @@ function PhasorView({ ir, result, compact = false }) {
       const candidate = candidates[candidates.length - 1];
       let boxLeft = head.x + candidate.dx - boxWidth / 2;
       boxLeft = Math.max(2, Math.min(width - 2 - boxWidth, boxLeft));
-      const baseline = Math.max(20, Math.min(height - 32, head.y + candidate.dy));
+      const baseline = Math.max(20, Math.min(contentBottom, head.y + candidate.dy));
       const box = { left: boxLeft, top: baseline - boxHeight + 3, right: boxLeft + boxWidth, bottom: baseline + 3 };
       chosen = { ...candidate, boxLeft, textX: boxLeft + boxWidth / 2, baseline, box };
     }
@@ -502,34 +688,105 @@ function PhasorView({ ir, result, compact = false }) {
     const leader = Math.hypot(towardX - head.x, towardY - head.y) > 18;
     return { item, head, text, color, chosen, leader, towardX, towardY };
   });
-  return (
-    <svg viewBox={`0 0 ${width} ${height}`} shapeRendering="geometricPrecision" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="相量图">
-      {/* 坐标轴 */}
-      <line x1={30} y1={origin.y} x2={width - 20} y2={origin.y} stroke="var(--line-strong, #94a3b8)" strokeWidth="1.2" />
-      <line x1={origin.x} y1={height - 30} x2={origin.x} y2={20} stroke="var(--line-strong, #94a3b8)" strokeWidth="1.2" />
-      <polygon points={`${width - 20},${origin.y} ${width - 30},${origin.y - 4} ${width - 30},${origin.y + 4}`} fill="var(--line-strong, #94a3b8)" />
-      <polygon points={`${origin.x},20 ${origin.x - 4},30 ${origin.x + 4},30`} fill="var(--line-strong, #94a3b8)" />
-      <text x={width - 24} y={origin.y - 8} fontSize="8.5" textAnchor="end" fill="var(--muted, #64748b)">{compact ? '' : '0°'}</text>
-      <text x={origin.x + 8} y={26} fontSize="8.5" fill="var(--muted, #64748b)">{compact ? '' : '+90°'}</text>
-      <text x={origin.x - 8} y={origin.y + 14} fontSize="9" textAnchor="end" fill="var(--muted, #64748b)">O</text>
+  // 图注：把关键数值与说明直接画进 SVG 内，保证「存为笔记图片」导出的 PNG 也带着信息，不再只有光秃秃的箭头。
+  const rawCaption = [];
+  if (normalized) {
+    rawCaption.push({ kind: 'note', text: '归一化示意值：U 基准 = 1，只表达相对大小与相位，不代表题目数值。' });
+  } else if (quantityMax.voltage > 0 && quantityMax.current > 0) {
+    rawCaption.push({ kind: 'note', text: '电压、电流各自按最大幅值等比缩放显示（只改长度、不改角度），实际数值见下。' });
+  }
+  if (phasors.some((p) => p.dashed)) {
+    rawCaption.push({ kind: 'note', text: '虚线为调节前（下标₁），实线为调节后（下标₂）；虚线直角标记表示电压相量与电流相量方向垂直。' });
+  }
+  const phasorText = phasors.map((p) => `${p.label}=${p.magnitude}${p.unit || ''}∠${p.angle}°`).join('  ');
+  if (phasorText) rawCaption.push({ kind: 'value', text: `相量：${phasorText}` });
+  guides.filter((g) => g?.label).forEach((g, i) => {
+    rawCaption.push({ kind: 'guide', text: `${GUIDE_ORDINALS[i] || `${i + 1}.`} ${g.label}` });
+  });
+  // 按字符宽度粗略折行（中文按 1、西文按 0.55 计），避免图注整行溢出 SVG 宽度
+  const wrapCaption = (text, maxUnits) => {
+    const lines = [];
+    let current = '';
+    let units = 0;
+    for (const ch of text) {
+      const w = ch.charCodeAt(0) > 255 ? 1 : 0.55;
+      if (units + w > maxUnits && current) { lines.push(current); current = ''; units = 0; }
+      current += ch;
+      units += w;
+    }
+    if (current) lines.push(current);
+    return lines.length ? lines : [''];
+  };
+  const captionTop = height - 100;
+  const captionLineH = compact ? 11 : 12.5;
+  const captionFont = compact ? 8 : 9;
+  const captionMaxRows = Math.max(1, Math.floor((height - 8 - captionTop) / captionLineH));
+  const captionRows = [];
+  rawCaption.forEach((row) => {
+    wrapCaption(row.text, compact ? 48 : 62).forEach((line) => captionRows.push({ ...row, line }));
+  });
+  const captionShown = showCaption ? captionRows.slice(0, captionMaxRows) : [];
 
-      {/* 参考轴（U̇ 方向），不再重复文字标签 */}
-      <line
-        x1={origin.x}
-        y1={origin.y}
-        x2={refPoint.x}
-        y2={refPoint.y}
-        stroke="var(--muted, #64748b)"
-        strokeWidth="1"
-        strokeDasharray="5 4"
-      />
+  // 内容外接框：showAxes=false 且 fitContent 时按实际绘制内容裁剪 viewBox，去掉大片留白，贴合教材的竖长版面。
+  const boxPts = [];
+  pixelSegments.forEach(({ start, end }) => { boxPts.push(start, end); });
+  pointPixels.forEach((p) => boxPts.push({ x: p.x, y: p.y }));
+  explicitArcs.forEach((arc) => arc.pts.forEach((p) => boxPts.push(p)));
+  labelLayout.forEach(({ chosen }) => {
+    boxPts.push({ x: chosen.box.left, y: chosen.box.top }, { x: chosen.box.right, y: chosen.box.bottom });
+  });
+  guides.forEach((guide) => {
+    if (guide.type === 'vline') { const x = toPoint(Number(guide.x) || 0, 0).x; boxPts.push({ x, y: plotTop }, { x, y: plotBottom }); }
+    else if (guide.type === 'hline') { const y = toPoint(0, Number(guide.y) || 0).y; boxPts.push({ x: 30, y }, { x: width - 20, y }); }
+    else if (guide.type === 'circle') {
+      const c = toPoint(Number(guide.cx) || 0, Number(guide.cy) || 0);
+      const rr = (Number(guide.r) || 0) * scale;
+      boxPts.push({ x: c.x - rr, y: c.y - rr }, { x: c.x + rr, y: c.y + rr });
+    }
+  });
+  const finitePts = boxPts.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  let viewBoxStr = `0 0 ${width} ${height}`;
+  if (fitContent && finitePts.length) {
+    const pad = 16;
+    let minX = Math.min(...finitePts.map((p) => p.x)) - pad;
+    let maxX = Math.max(...finitePts.map((p) => p.x)) + pad;
+    let minY = Math.min(...finitePts.map((p) => p.y)) - pad;
+    let maxY = Math.max(...finitePts.map((p) => p.y)) + pad;
+    const minAspect = 0.62; // 防止竖长图在窄容器里被拉得过高
+    const bw = maxX - minX;
+    const bh = maxY - minY;
+    if (bh > 0 && bw / bh < minAspect) {
+      const tw = bh * minAspect;
+      const cx = (minX + maxX) / 2;
+      minX = cx - tw / 2;
+      maxX = cx + tw / 2;
+    }
+    viewBoxStr = `${minX.toFixed(1)} ${minY.toFixed(1)} ${(maxX - minX).toFixed(1)} ${(maxY - minY).toFixed(1)}`;
+  }
+
+  return (
+    <svg viewBox={viewBoxStr} shapeRendering="geometricPrecision" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="相量图">
+      {/* 坐标轴（教材干净矢量图模式 showAxes=false 时整块不画） */}
+      {showAxes ? (
+        <g>
+          <line x1={30} y1={origin.y} x2={width - 20} y2={origin.y} stroke="var(--line-strong, #94a3b8)" strokeWidth="1.2" />
+          <line x1={origin.x} y1={plotBottom} x2={origin.x} y2={plotTop} stroke="var(--line-strong, #94a3b8)" strokeWidth="1.2" />
+          <polygon points={`${width - 20},${origin.y} ${width - 30},${origin.y - 4} ${width - 30},${origin.y + 4}`} fill="var(--line-strong, #94a3b8)" />
+          <polygon points={`${origin.x},20 ${origin.x - 4},30 ${origin.x + 4},30`} fill="var(--line-strong, #94a3b8)" />
+          <text x={width - 24} y={origin.y - 8} fontSize="8.5" textAnchor="end" fill="var(--muted, #64748b)">{compact ? '' : '0°'}</text>
+          <text x={origin.x + 8} y={26} fontSize="8.5" fill="var(--muted, #64748b)">{compact ? '' : '+90°'}</text>
+          <text x={origin.x - 8} y={origin.y + 14} fontSize="9" textAnchor="end" fill="var(--muted, #64748b)">O</text>
+          {/* 参考轴（U̇ 方向），不再重复文字标签 */}
+          <line x1={origin.x} y1={origin.y} x2={refPoint.x} y2={refPoint.y} stroke="var(--muted, #64748b)" strokeWidth="1" strokeDasharray="5 4" />
+        </g>
+      ) : null}
 
       {/* 端点轨迹：图内只画线 + 编号，文字说明移到图外 */}
       {guides.map((guide, index) => {
         const stroke = 'var(--accent, #2563eb)';
         if (guide.type === 'vline') {
           const x = toPoint(Number(guide.x) || 0, 0).x;
-          return <line key={`guide-${index}`} x1={x} y1={26} x2={x} y2={height - 30} stroke={stroke} strokeWidth="1" strokeDasharray="6 4" opacity="0.55" />;
+          return <line key={`guide-${index}`} x1={x} y1={plotTop} x2={x} y2={plotBottom} stroke={stroke} strokeWidth="1" strokeDasharray="6 4" opacity="0.55" />;
         }
         if (guide.type === 'hline') {
           const y = toPoint(0, Number(guide.y) || 0).y;
@@ -574,6 +831,14 @@ function PhasorView({ ir, result, compact = false }) {
         </g>
       ))}
 
+      {/* 角度圆弧：φ 为功率因数角、θ 为功角 */}
+      {angleMarks.map((mark) => (
+        <g key={`angle-${mark.key}`}>
+          <path d={mark.d} fill="none" stroke={mark.color} strokeWidth="1" opacity="0.7" />
+          <text x={mark.labelX} y={mark.labelY} fontSize={compact ? 8 : 9.5} fontWeight={700} textAnchor="middle" fill={mark.color} opacity="0.92">{mark.text}</text>
+        </g>
+      ))}
+
       {segments.map((item, index) => {
         const start = toPoint(item.start.real, item.start.imag);
         const head = toPoint(item.end.real, item.end.imag);
@@ -602,6 +867,22 @@ function PhasorView({ ir, result, compact = false }) {
         );
       })}
 
+      {/* 显式角度弧（φ₁/φ₂） */}
+      {explicitArcs.map((arc) => (
+        <g key={`arc-${arc.key}`}>
+          <path d={arc.d} fill="none" stroke={arc.color} strokeWidth="1" opacity="0.85" />
+          <text x={arc.labelX} y={arc.labelY} fontSize={compact ? 9 : 10.5} fontWeight={700} textAnchor="middle" fill={arc.color}>{arc.text}</text>
+        </g>
+      ))}
+
+      {/* 构造点字母标注（A/B/C…） */}
+      {pointPixels.map((p, index) => (
+        <g key={`point-${index}`}>
+          <circle cx={p.x} cy={p.y} r="1.7" fill="var(--text, #0f172a)" />
+          <text x={p.x + p.dx} y={p.y + p.dy} fontSize={compact ? 9 : 11} fontWeight={700} fill="var(--text, #0f172a)">{p.label}</text>
+        </g>
+      ))}
+
       {labelLayout.map(({ item, head, text, color, chosen, leader, towardX, towardY }, index) => (
         <g key={`label-${item.id || index}`} opacity={item.dashed ? (item.source === 'assistant' ? 0.9 : 0.6) : 1}>
           {leader ? (
@@ -619,6 +900,17 @@ function PhasorView({ ir, result, compact = false }) {
           </text>
         </g>
       ))}
+      {/* 图注（画进 SVG 内，导出 PNG 也带数值与说明） */}
+      {captionShown.map((row, index) => (
+        <text
+          key={`cap-${index}`}
+          x={16}
+          y={captionTop + index * captionLineH}
+          fontSize={captionFont}
+          fill={row.kind === 'value' ? 'var(--text, #334155)' : 'var(--muted, #64748b)'}
+          fontWeight={row.kind === 'guide' ? 600 : 400}
+        >{row.line}</text>
+      ))}
     </svg>
   );
 }
@@ -627,7 +919,7 @@ function PhasorView({ ir, result, compact = false }) {
 
 const GUIDE_ORDINALS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
 const PHASOR_BASE_WIDTH = 640;
-const PHASOR_BASE_HEIGHT = 487;
+const PHASOR_BASE_HEIGHT = 537;
 
 /** 图外说明：轨迹编号、相量幅值/角度、颜色与坐标轴含义 */
 export function PhasorFigureLegend({ ir, result }) {
@@ -860,7 +1152,7 @@ export function PhasorDiagramViewer({ ir, result, height = 560 }) {
   );
 }
 
-export default function AnalysisDiagram({ ir, result, compact = false, onIrChange, editable = false, onSolve }) {
+export default function AnalysisDiagram({ ir, result, compact = false, onIrChange, editable = false, onSolve, onModeChange }) {
   if (!ir) {
     return <div style={{ padding: 20, fontSize: 12, color: 'var(--muted)' }}>还没有结构化结果：先识别题干或图片。</div>;
   }
@@ -873,6 +1165,7 @@ export default function AnalysisDiagram({ ir, result, compact = false, onIrChang
         editable={editable}
         onIrChange={onIrChange}
         onSolve={onSolve}
+        onModeChange={onModeChange}
       />
     );
   }

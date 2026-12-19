@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { playKey, playError, playLevelUp, primeAudio } from '../../lib/typingFx.js';
+import { findNeedleRanges, renderRanges } from '../../lib/rangeHighlight.js';
 
 /**
  * 移动端写作正文：与桌面 WritingEssay 同构（阅读 / 跟打 / 逐句练习、三档难度、
@@ -35,55 +36,28 @@ export const MARK_CATEGORY_META = {
   writing: { label: '写作词汇', hint: '可以迁移到作文的表达' },
 };
 
-function escapeReg(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function markRanges(text, marks) {
-  const source = String(text || '');
+function highlightText(text, marks, activeMarkId, onMarkClick) {
   const list = [...(marks || [])]
     .filter((item) => item && String(item.focusEn || '').trim())
     .sort((a, b) => String(b.focusEn).length - String(a.focusEn).length);
   const ranges = [];
   for (const mark of list) {
-    const word = String(mark.focusEn).trim();
-    const head = /^[A-Za-z]/.test(word) ? '(?<![A-Za-z])' : '';
-    const tail = /[A-Za-z]$/.test(word) ? '(?![A-Za-z])' : '';
-    const re = new RegExp(`${head}${escapeReg(word)}${tail}`, 'gi');
-    let match = re.exec(source);
-    while (match) {
-      const start = match.index;
-      const end = start + match[0].length;
-      if (!ranges.some((item) => start < item.end && end > item.start)) ranges.push({ start, end, mark });
-      if (match[0].length === 0) re.lastIndex += 1;
-      match = re.exec(source);
+    for (const range of findNeedleRanges(text, mark.focusEn, { wordBoundary: true })) {
+      if (!ranges.some((item) => range.start < item.end && range.end > item.start)) ranges.push({ ...range, mark });
     }
   }
-  return ranges.sort((a, b) => a.start - b.start);
-}
-
-function highlightText(text, marks, activeMarkId, onMarkClick) {
-  const ranges = markRanges(text, marks);
+  ranges.sort((a, b) => a.start - b.start);
   if (!ranges.length) return text;
-  const nodes = [];
-  let cursor = 0;
-  ranges.forEach((range, index) => {
-    if (range.start > cursor) nodes.push(text.slice(cursor, range.start));
-    const { mark } = range;
-    nodes.push(
-      <mark
-        key={`hl_${index}_${range.start}`}
-        className={`wp-mark is-${mark.category || 'writing'} ${mark.cardId ? 'is-linked' : ''} ${activeMarkId === mark.id ? 'is-active' : ''}`}
-        title={`${MARK_CATEGORY_META[mark.category]?.label || '写作词汇'}${mark.hintZh ? ` · ${mark.hintZh}` : ''}`}
-        onClick={(event) => { event.stopPropagation(); onMarkClick?.(mark); }}
-      >
-        {text.slice(range.start, range.end)}
-      </mark>,
-    );
-    cursor = range.end;
-  });
-  if (cursor < text.length) nodes.push(text.slice(cursor));
-  return nodes;
+  return renderRanges(text, ranges, (chunk, range, index) => (
+    <mark
+      key={`hl_${index}_${range.start}`}
+      className={`wp-mark is-${range.mark.category || 'writing'} ${range.mark.cardId ? 'is-linked' : ''} ${activeMarkId === range.mark.id ? 'is-active' : ''}`}
+      title={`${MARK_CATEGORY_META[range.mark.category]?.label || '写作词汇'}${range.mark.hintZh ? ` · ${range.mark.hintZh}` : ''}`}
+      onClick={(event) => { event.stopPropagation(); onMarkClick?.(range.mark); }}
+    >
+      {chunk}
+    </mark>
+  ));
 }
 
 function segClass(block) {

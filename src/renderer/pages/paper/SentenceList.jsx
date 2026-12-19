@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { repairSpacing } from "../../../shared/paperSpacing.mjs";
 
 const PARSE_LABELS = {
   none: "未解析",
@@ -74,6 +75,7 @@ export default function SentenceList({ paperId, onOpen, onPractice, refreshToken
       {items.map((sentence, index) => {
         const parsed = ["rule", "ai", "ai_confirmed"].includes(sentence.parseStatus);
         const label = PARSE_LABELS[sentence.parseStatus] || "未解析";
+        const shown = repairSpacing(sentence.text);
         return (
           <div key={sentence.id} className="paper-sentence-item">
             <div className="paper-sentence-head">
@@ -84,8 +86,8 @@ export default function SentenceList({ paperId, onOpen, onPractice, refreshToken
               <span className="tw-spacer" />
               <span className="tw-muted">引用 {sentence.refCount}</span>
             </div>
-            <p className="paper-sentence-text" title={sentence.text}>
-              {sentence.text.length > 120 ? `${sentence.text.slice(0, 120)}…` : sentence.text}
+            <p className="paper-sentence-text" title={shown}>
+              {shown.length > 120 ? `${shown.slice(0, 120)}…` : shown}
             </p>
             <div className="paper-detail-actions">
               <button

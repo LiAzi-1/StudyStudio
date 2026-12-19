@@ -14,6 +14,8 @@ import TabletQuiz from './tablet/TabletQuiz.jsx';
 import TabletSentence from './tablet/TabletSentence.jsx';
 import TabletImport from './tablet/TabletImport.jsx';
 import MobileDecks from './MobileDecks.jsx';
+import MobileLearn from './MobileLearn.jsx';
+import MobileEnglishHub from './MobileEnglishHub.jsx';
 import ThemeToggle from './ThemeToggle.jsx';
 import { playKey, playError, playLevelUp, primeAudio } from '../lib/typingFx.js';
 import {
@@ -95,6 +97,30 @@ function buildQuestionContext(question) {
   if (question.answer) parts.push(`答案：${stripHtml(question.answer)}`);
   if (question.analysis) parts.push(`解析：${stripHtml(question.analysis)}`);
   return parts.filter(Boolean).join('\n\n');
+}
+
+// 把项目真实科目转成移动端出题可选项：预设科目用 categoryKey（math/english/...），
+// 自定义科目用科目 id 作为 key，并携带 subjectId/name，保存时用于把试卷归到该科目。
+// 科目接口不可用（返回空）时回落到内置四科。
+function buildCategoryOptions(subjects) {
+  const fallback = [
+    { key: 'math', name: '数学', subjectId: '', categoryKey: 'math' },
+    { key: 'english', name: '英语', subjectId: '', categoryKey: 'english' },
+    { key: 'politics', name: '政治', subjectId: '', categoryKey: 'politics' },
+    { key: 'major', name: '专业课', subjectId: '', categoryKey: 'major' },
+  ];
+  const list = Array.isArray(subjects) ? subjects.filter((item) => item && item.name) : [];
+  if (!list.length) return fallback;
+  const seen = new Set();
+  const options = [];
+  for (const item of list) {
+    const categoryKey = String(item.categoryKey || '').trim();
+    const key = categoryKey || String(item.id || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    options.push({ key, name: item.name, subjectId: String(item.id || ''), categoryKey });
+  }
+  return options.length ? options : fallback;
 }
 
 export default function MobileApp({ onPaired } = {}) {
@@ -193,6 +219,78 @@ export default function MobileApp({ onPaired } = {}) {
   const shadowWordIndexRef = useRef(0);
   const shadowDoneRef = useRef(false);
   const shadowStartRef = useRef(0);
+  // W10-3 长按菜单：触屏长按 / 右键在列表项上弹出操作面板
+  const [ctxMenu, setCtxMenu] = useState(null);
+  const longPressRef = useRef({ timer: null, moved: false });
+
+  // W10-6 键盘遮挡：软键盘弹出（visualViewport 变矮）时，把聚焦输入滚动到可见区
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return undefined;
+    const onResize = () => {
+      const el = document.activeElement;
+      if (!el || !/^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > vv.height - 12 || rect.top < 8) {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    };
+    vv.addEventListener('resize', onResize);
+    return () => vv.removeEventListener('resize', onResize);
+  }, []);
+
+  function bindLongPress(title, actions) {
+    const open = (x, y) => {
+      setCtxMenu({
+        title,
+        actions,
+        x: Math.max(8, Math.min(x, window.innerWidth - 188)),
+        y: Math.max(8, Math.min(y, window.innerHeight - 44 - actions.length * 44)),
+      });
+    };
+    return {
+      onContextMenu: (event) => { event.preventDefault(); open(event.clientX, event.clientY); },
+      onTouchStart: (event) => {
+        const point = event.touches?.[0];
+        if (!point) return;
+        longPressRef.current.moved = false;
+        clearTimeout(longPressRef.current.timer);
+        longPressRef.current.timer = setTimeout(() => {
+          if (longPressRef.current.moved) return;
+          try { navigator.vibrate?.(12); } catch { /* 无振动能力时忽略 */ }
+          open(point.clientX, point.clientY);
+        }, 480);
+      },
+      onTouchMove: () => { longPressRef.current.moved = true; clearTimeout(longPressRef.current.timer); },
+      onTouchEnd: () => { clearTimeout(longPressRef.current.timer); },
+      onTouchCancel: () => { clearTimeout(longPressRef.current.timer); },
+    };
+  }
+
+  function closeCtxMenu() { setCtxMenu(null); }
+
+  // W12-6 触屏手势：左右滑动手势，左滑下一张、右滑上一张
+  const swipeRef = useRef({ x: 0, y: 0, t: 0 });
+  function bindSwipe(onLeft, onRight) {
+    return {
+      onTouchStart: (event) => {
+        const point = event.touches?.[0];
+        if (!point) return;
+        swipeRef.current = { x: point.clientX, y: point.clientY, t: Date.now() };
+      },
+      onTouchEnd: (event) => {
+        const point = event.changedTouches?.[0];
+        if (!point) return;
+        const dx = point.clientX - swipeRef.current.x;
+        const dy = point.clientY - swipeRef.current.y;
+        const dt = Date.now() - swipeRef.current.t;
+        if (dt > 650) return;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          if (dx < 0) onLeft?.(); else onRight?.();
+        }
+      },
+    };
+  }
 
 
   function handleApiError(err) {
@@ -528,6 +626,23 @@ export default function MobileApp({ onPaired } = {}) {
       .catch(() => { /* 角标失败不影响使用 */ });
   }, [phase]);
 
+  // AI 出题科目：进入出题页时拉取真实科目列表（预设 + 自定义），失败静默回退内置四科。
+  useEffect(() => {
+    if (phase !== 'aiGen') return;
+    api.desktopInvoke('subject.list')
+      .then((list) => setSubjects(Array.isArray(list) ? list.filter(Boolean) : []))
+      .catch(() => { /* 科目接口失败则用内置四科 */ });
+  }, [phase]);
+
+  // 科目列表变化后，若当前选中科目已不存在（如删除了自建科目），自动回落到第一个真实科目。
+  useEffect(() => {
+    if (phase !== 'aiGen') return;
+    const options = buildCategoryOptions(subjects);
+    if (!options.length) return;
+    if (options.some((option) => option.key === aiGenCategory)) return;
+    setAiGenCategory(options[0].key);
+  }, [phase, subjects, aiGenCategory]);
+
   function openPlugin(plugin) {
     setPluginDetail(plugin);
     setPluginForm({});
@@ -567,8 +682,12 @@ export default function MobileApp({ onPaired } = {}) {
     setAiGenError('');
     setAiGenSaved(null);
     try {
+      const options = buildCategoryOptions(subjects);
+      const subjectInfo = options.find((option) => option.key === aiGenCategory) || options[0] || { key: aiGenCategory, name: '', subjectId: '' };
       const data = await api.aiGenerate({
         category: aiGenCategory,
+        subjectId: subjectInfo.subjectId,
+        subjectName: subjectInfo.name,
         count: Number(aiGenCount) || 5,
         difficulty: Number(aiGenDifficulty) || 3,
         mode: 'single',
@@ -581,7 +700,7 @@ export default function MobileApp({ onPaired } = {}) {
         setPhase('pair');
         return;
       }
-      setAiGenError(err.message || 'AI 出卷失败');
+      setAiGenError(err.message || 'AI 出题失败');
     } finally {
       setAiGenBusy(false);
     }
@@ -592,11 +711,13 @@ export default function MobileApp({ onPaired } = {}) {
     setAiGenBusy(true);
     setAiGenError('');
     try {
-      const names = { math: '数学', english: '英语', politics: '政治', major: '专业课' };
+      const options = buildCategoryOptions(subjects);
+      const subjectInfo = options.find((option) => option.key === aiGenCategory) || options[0] || { key: aiGenCategory, name: aiGenCategory, subjectId: '' };
       const data = await api.aiSavePaper({
-        title: `AI 出卷 · ${names[aiGenCategory] || aiGenCategory} · ${new Date().toLocaleDateString('zh-CN')}`,
+        title: `AI 出题 · ${subjectInfo.name || aiGenCategory} · ${new Date().toLocaleDateString('zh-CN')}`,
         year: new Date().getFullYear(),
-        subject: aiGenCategory,
+        subject: subjectInfo.name || aiGenCategory,
+        subjectId: subjectInfo.subjectId,
         category: aiGenCategory,
         subCategory: 'standard',
         difficulty: Number(aiGenDifficulty) || 3,
@@ -1037,11 +1158,11 @@ async function openWrong(keyword = '', category = '') {
 
   function mainTabbar(active) {
     const tabs = [
-      ['today', '今日'],
-      ['learn', '学习中心'],
-      ['practice', '题库练习'],
-      ['ai', 'AI出卷'],
-      ['growth', '我的成长'],
+      ['today', '今日', '今'],
+      ['learn', '学习中心', '学'],
+      ['practice', '题库练习', '题'],
+      ['ai', 'AI出题', 'AI'],
+      ['growth', '我的成长', '长'],
     ];
     const go = (key) => {
       setError('');
@@ -1052,17 +1173,19 @@ async function openWrong(keyword = '', category = '') {
       else openStats();
     };
     return (
-      <div className="m-tabbar">
-        {tabs.map(([key, label]) => (
+      <nav className="m-tabbar" role="navigation" aria-label="主导航">
+        {tabs.map(([key, label, ico]) => (
           <button
             key={key}
             className={`m-tab${active === key ? ' active' : ''}`}
             onClick={() => go(key)}
+            aria-current={active === key ? 'page' : undefined}
           >
-            {label}
+            <span className="m-tab-ico" aria-hidden="true">{ico}</span>
+            <span className="m-tab-label">{label}</span>
           </button>
         ))}
-      </div>
+      </nav>
     );
   }
 
@@ -1127,7 +1250,7 @@ async function openWrong(keyword = '', category = '') {
       : Array.from({ length: 7 }, () => ({ total: 0 }));
     const maxDaily = daily.reduce((max, day) => Math.max(max, Number(day.total) || 0), 0) || 1;
     const quickItems = [
-      { key: 'decks', label: '英语词库', ico: '词', cls: '', count: decks.length ? `${decks.length} 个` : '词库', onClick: openDecks },
+      { key: 'englishHub', label: '英语学习复习', ico: '英', cls: 'am', count: '学习·复习', onClick: () => { setError(''); setPhase('englishHub'); } },
       { key: 'writing', label: '英语写作', ico: '写', cls: 'am', count: '模板 · 跟打', onClick: openWritingList },
       { key: 'englishPapers', label: '英语阅读', ico: '读', cls: 'sk', count: '真题卷', onClick: openEnglishPapers },
       { key: 'quizTab', label: '英语小测', ico: '测', cls: 'am', count: '组题', onClick: () => { setError(''); setPhase('quizTab'); } },
@@ -1520,6 +1643,24 @@ async function openWrong(keyword = '', category = '') {
     );
   }
 
+  if (phase === 'englishLearn') {
+    return (
+      <div className="m-app">
+        {header('英语 · 学习', backHome)}
+        <MobileLearn />
+      </div>
+    );
+  }
+
+  if (phase === 'englishHub') {
+    return (
+      <div className="m-app">
+        {header('英语 · 学习复习', backHome)}
+        <MobileEnglishHub onQuiz={openQuiz} />
+      </div>
+    );
+  }
+
   if (phase === 'list') {
     return (
       <div className="m-app">
@@ -1552,7 +1693,16 @@ async function openWrong(keyword = '', category = '') {
           ) : (
             <div className="m-list">
               {cards.map((card, index) => (
-                <div key={card.id} className="m-item">
+                <div
+                  key={card.id}
+                  className="m-item"
+                  {...bindLongPress(card.focusEn, [
+                    { label: '查看详情', onClick: () => openView(index) },
+                    { label: '发音', onClick: () => speakText(card.focusEn) },
+                    { label: '跟打练习', onClick: () => openShadowFromList(card) },
+                    { label: '小测', onClick: () => openQuiz(card) },
+                  ])}
+                >
                   <button className="m-item-main" onClick={() => openView(index)}>
                     <span className="m-title">{card.focusEn}</span>
                     <span className="m-sub">{card.hintZh || card.promptZh}</span>
@@ -1570,6 +1720,29 @@ async function openWrong(keyword = '', category = '') {
             </div>
           )}
         </div>
+        {ctxMenu ? (
+          <div className="m-ctx-backdrop" onClick={closeCtxMenu} onTouchStart={closeCtxMenu}>
+            <div
+              className="m-ctx-menu"
+              style={{ left: ctxMenu.x, top: ctxMenu.y }}
+              role="menu"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="m-ctx-title">{ctxMenu.title}</div>
+              {ctxMenu.actions.map((action, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  role="menuitem"
+                  className={`m-ctx-item${action.danger ? ' is-danger' : ''}`}
+                  onClick={() => { closeCtxMenu(); action.onClick(); }}
+                >
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -2010,23 +2183,23 @@ async function openWrong(keyword = '', category = '') {
   }
 
   if (phase === 'aiGen') {
-    const categoryNames = { math: '数学', english: '英语', politics: '政治', major: '专业课' };
+    const aiGenCategoryOptions = buildCategoryOptions(subjects);
     return (
       <div className="m-app">
-        {header('AI 出卷', backHome)}
+        {header('AI 出题', backHome)}
         {aiGenError ? <div className="m-error">{aiGenError}</div> : null}
         <div className="m-content">
           <div className="m-card-detail">
             <div className="m-field">
               <div className="m-section-label">科目</div>
               <div className="m-chips">
-                {Object.entries(categoryNames).map(([key, label]) => (
+                {aiGenCategoryOptions.map((option) => (
                   <button
-                    key={key}
-                    className={`m-chip${aiGenCategory === key ? ' active' : ''}`}
-                    onClick={() => setAiGenCategory(key)}
+                    key={option.key}
+                    className={`m-chip${aiGenCategory === option.key ? ' active' : ''}`}
+                    onClick={() => setAiGenCategory(option.key)}
                   >
-                    {label}
+                    {option.name}
                   </button>
                 ))}
               </div>
@@ -2261,7 +2434,7 @@ async function openWrong(keyword = '', category = '') {
         <div className="m-content">
           {detail ? (
             <>
-              <div className="m-card-detail">
+              <div className="m-card-detail" {...bindSwipe(() => stepView(1), () => stepView(-1))}>
                 <div className="m-focus">
                   {detail.focusEn}
                   {detail.tag ? <span className="m-tag">{detail.tag}</span> : null}

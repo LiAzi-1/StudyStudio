@@ -3,15 +3,6 @@ import { makeEqualScales, padBounds } from '../../utils/controlGeometry.js';
 import { formatValue } from '../../utils/controlFormat.js';
 import ControlChartFrame from './ControlChartFrame.jsx';
 
-const BRANCH_COLORS = [
-  'var(--ctrl-curve-a)',
-  'var(--ctrl-curve-b)',
-  'var(--ctrl-curve-c)',
-  'var(--ctrl-marker)',
-  '#7c3aed',
-  '#0891b2',
-];
-
 function branchPath(points, x, y) {
   let path = '';
   let drawing = false;
@@ -85,7 +76,7 @@ export default function RootLocusChart({ diagram, width = 540, height = 460 }) {
           key={`branch-${branch.index ?? index}`}
           d={branchPath(branch.points || [], x, y)}
           fill="none"
-          stroke={BRANCH_COLORS[index % BRANCH_COLORS.length]}
+          stroke="var(--ctrl-curve-a)"
           strokeWidth="1.8"
           strokeDasharray={diagram?.delayApprox === 'pade1' ? '6 4' : undefined}
         />

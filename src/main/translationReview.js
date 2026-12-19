@@ -163,6 +163,7 @@ function ensureSchema(targetDb = null) {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
       recommendations_json TEXT,
       starred_at TEXT,
+      mastered_at TEXT,
       UNIQUE (deck_id, prompt_zh, answer_en)
     );
 
@@ -195,15 +196,351 @@ function ensureSchema(targetDb = null) {
       changed_at TEXT
     );
 
+    -- 卡片 ↔ 词库 多对多：同一个单词在多本词库里共享同一张卡片（同一份数据、同一份 FSRS 进度）。
+    -- source='owner' 是卡片的主词库（卡片归属，决定「全部词库」里排在哪个库后面），
+    -- source='import' 表示该词也被其它词库收录。deck_id 列保留作 owner 词库（兼容旧 SQL）。
+    CREATE TABLE IF NOT EXISTS translation_card_decks (
+      card_id TEXT NOT NULL,
+      deck_id TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'import',
+      priority INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (card_id, deck_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_translation_cards_due ON translation_cards(state, due_at);
     CREATE INDEX IF NOT EXISTS idx_translation_cards_deck ON translation_cards(deck_id);
     CREATE INDEX IF NOT EXISTS idx_translation_cards_tag ON translation_cards(tag);
+    CREATE INDEX IF NOT EXISTS idx_translation_card_decks_deck ON translation_card_decks(deck_id);
     CREATE INDEX IF NOT EXISTS idx_translation_reviews_time ON translation_reviews(reviewed_at);
+
+    -- 卡片新增 / 改归属词库 / 软删除 自动同步多对多链接，保证任何代码路径（导入、内置词库、拓展词、合并）
+    -- 写入的卡片都在「它自己的词库」里可见，durable 到数据库层面。
+    CREATE TRIGGER IF NOT EXISTS trg_trcard_bi AFTER INSERT ON translation_cards
+    WHEN COALESCE(NEW.deck_id, '') <> ''
+    BEGIN
+      INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at)
+      VALUES (NEW.id, NEW.deck_id, 'owner', 0, CURRENT_TIMESTAMP);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_trcard_bu AFTER UPDATE OF deck_id ON translation_cards
+    WHEN COALESCE(NEW.deck_id, '') <> '' AND COALESCE(OLD.deck_id, '') <> NEW.deck_id
+    BEGIN
+      INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at)
+      VALUES (NEW.id, NEW.deck_id, 'owner', 0, CURRENT_TIMESTAMP);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_trcard_bd AFTER UPDATE OF deleted_at ON translation_cards
+    WHEN COALESCE(NEW.deleted_at, '') <> COALESCE(OLD.deleted_at, '')
+    BEGIN
+      DELETE FROM translation_card_decks WHERE card_id = NEW.id;
+    END;
   `);
   ensureV2(db);
   ensureExtraCardColumns(db);
+  // 卡片 ↔ 词库 多对多：回填 + 一次性合并跨词库重复的同一单词（共享同一张卡片、保留全部例句与复习进度）
+  ensureCardDeckLinks(db);
   // v3 → v4（试卷阅读域）：幂等；异常不吞，交给 doctor 呈现
   require('./english/paper/migrate.js').migrateV4(db);
+  // C 阶段：词条结构化 + 逐项溯源落库（card_senses / word_relations / verify_status），纯增量幂等
+  require('./english/practice/entryStore.js').ensureEntrySchema(db);
+  // 预加载内置词典补充缓存（英英释义/例句/短语搭配），避免首次打开记忆树/卡片时的 JSON 解析延迟
+  setImmediate(() => { try { require('./english/paper/enrichCache.js').load(); } catch { /* 忽略 */ } });
+  // 固定词库（写作词汇 / 阅读词汇）常驻；并把历史「真题卷 · 卷名」分卷词库并入「阅读词汇」
+  ensureSystemDecks(db);
+  migratePaperDecksToReading(db);
+  // 恢复「有写作标记但卡片被软删」的历史数据，让写作标记与词库真正打通
+  restoreWritingMarkCards(db);
+  // 回填历史写作词汇卡片的「资料标签」（旧数据标签是泛化的「写作」）
+  backfillWritingTags(db);
+  // 修正历史写作卡片里「人工修改(覆盖内置)」这类错误来源标签 → 真实出处（模板/资料名）
+  fixBadWritingTags(db);
+  // 内置词库（四六级 / 考研）：首次启动幂等写入，纯数据、不影响既有卡组。
+  // 仅在有插件数据域时写入：普通主库 / 测试库没有词典域，避免把内置词库灌进去。
+  if (ctx.pluginDataStore) {
+    try {
+      const dictPath = ctx.pluginDataStore.resolve(PLUGIN_ID, 'dict/ecdict-cet.json');
+      require('./english/practice/builtinVocab.js').seedBuiltinDecks(db, { dictPath });
+    } catch (error) {
+      console.warn('[英语学习] 内置词库写入失败:', error?.message || error);
+    }
+  }
+}
+
+// 两个固定词库：写作板块标记 → 写作词汇；真题卷标记 → 阅读词汇。二者与积累本均不可删除。
+const SYSTEM_DECK_WRITING = '写作词汇';
+const SYSTEM_DECK_READING = '阅读词汇';
+const PROTECTED_DECK_NAMES = new Set([SYSTEM_DECK_WRITING, SYSTEM_DECK_READING, '积累本']);
+
+function parseTagList(value) {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map((item) => String(item)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 确保「写作词汇」「阅读词汇」两个固定词库存在（按名+科目查，兼容历史已存在的同名 manual 词库）。 */
+function ensureSystemDecks(db) {
+  const target = db || getDb();
+  const now = new Date().toISOString();
+  const ensure = (name) => {
+    const row = target.prepare('SELECT id FROM translation_decks WHERE name = ? AND subject = ? ORDER BY created_at ASC LIMIT 1').get(name, '英语');
+    if (row && row.id) return row.id;
+    const id = makeId('trdeck');
+    target.prepare('INSERT INTO translation_decks (id, name, subject, created_at, updated_at) VALUES (?,?,?,?,?)').run(id, name, '英语', now, now);
+    return id;
+  };
+  const writingId = ensure(SYSTEM_DECK_WRITING);
+  const readingId = ensure(SYSTEM_DECK_READING);
+  return { writingId, readingId };
+}
+
+/**
+ * 一次性迁移：把历史「真题卷 · 卷名」分卷词库里的卡片并入「阅读词汇」，
+ * 卷名写入卡片标签（tag + tag_list，多标签），随后删除旧分卷词库并断开试卷引用。
+ * 用 english_settings 标记，只执行一次。
+ */
+function migratePaperDecksToReading(db) {
+  const target = db || getDb();
+  try {
+    target.exec('CREATE TABLE IF NOT EXISTS english_settings (key TEXT PRIMARY KEY, value TEXT)');
+    const flag = target.prepare("SELECT value FROM english_settings WHERE key = 'reading_deck_merged_v1'").get();
+    if (flag && String(flag.value) === '1') return;
+  } catch {
+    return;
+  }
+  // 已在事务中（如写作服务里 setCardStar 触发的 ensureSchema）：避免嵌套事务，延后到非事务调用再迁移
+  if (target.inTransaction) return;
+  let readingId = '';
+  try {
+    readingId = ensureSystemDecks(target).readingId;
+  } catch {
+    return;
+  }
+  const legacyDecks = target.prepare(`
+    SELECT id, name FROM translation_decks
+    WHERE deck_kind = 'paper' OR name = '真题卷' OR name LIKE '真题卷 ·%' OR name LIKE '真题卷·%'
+  `).all().filter((deck) => deck.id !== readingId);
+  const now = new Date().toISOString();
+  try {
+    target.transaction(() => {
+      for (const deck of legacyDecks) {
+        const title = String(deck.name || '').replace(/^\s*真题卷\s*[·.]?\s*/, '').trim() || '真题卷';
+        const cards = target.prepare("SELECT id, tag, tag_list FROM translation_cards WHERE deck_id = ? AND COALESCE(deleted_at, '') = ''").all(deck.id);
+        for (const card of cards) {
+          const tags = new Set(parseTagList(card.tag_list));
+          if (card.tag) tags.add(String(card.tag));
+          if (title) tags.add(title);
+          tags.delete('真题卷');
+          const list = [...tags];
+          const primary = list[0] || title;
+          target.prepare('UPDATE translation_cards SET deck_id = ?, tag = ?, tag_list = ?, updated_at = ? WHERE id = ?')
+            .run(readingId, primary, JSON.stringify(list), now, card.id);
+        }
+        target.prepare('UPDATE paper_documents SET deck_id = NULL, updated_at = ? WHERE deck_id = ?').run(now, deck.id);
+        target.prepare('DELETE FROM translation_decks WHERE id = ?').run(deck.id);
+      }
+    })();
+    target.prepare("INSERT OR REPLACE INTO english_settings (key, value) VALUES ('reading_deck_merged_v1', '1')").run();
+  } catch (error) {
+    console.warn('[英语学习] 合并真题卷词库到阅读词汇失败:', error?.message || error);
+  }
+}
+
+/**
+ * 一次性回填：历史「写作词汇」卡片的标签是泛化的「写作」，这里按其 writing_marks
+ * 里记录的出处（essay_ref，即资料/篇目名）重建为多标签，便于按资料筛选复习。
+ */
+function backfillWritingTags(db) {
+  const target = db || getDb();
+  try {
+    target.exec('CREATE TABLE IF NOT EXISTS english_settings (key TEXT PRIMARY KEY, value TEXT)');
+    const flag = target.prepare("SELECT value FROM english_settings WHERE key = 'writing_tag_backfill_v2'").get();
+    if (flag && String(flag.value) === '1') return;
+  } catch {
+    return;
+  }
+  if (target.inTransaction) return;
+  const hasMarks = (() => {
+    try {
+      return Boolean(target.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'writing_marks'").get());
+    } catch {
+      return false;
+    }
+  })();
+  // 写作模块尚未建表：不置位，等表生成后再回填
+  if (!hasMarks) return;
+  let writingDeckId = '';
+  try {
+    writingDeckId = ensureSystemDecks(target).writingId;
+  } catch {
+    return;
+  }
+  // 把标记的出处解析为「资料名」：模板标题 → 其来源资料(source_doc)；资料/无匹配则原样
+  const resolveMaterialName = (ref) => {
+    try {
+      const tpl = target.prepare(
+        "SELECT question_type, source_doc FROM writing_templates WHERE title = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1",
+      ).get(ref);
+      if (tpl && tpl.question_type !== 'material') {
+        const doc = String(tpl.source_doc || '').trim();
+        if (doc) return doc;
+      }
+    } catch {
+      /* writing_templates 不存在时退回原值 */
+    }
+    return ref;
+  };
+  const now = new Date().toISOString();
+  try {
+    target.transaction(() => {
+      const cards = target.prepare("SELECT id FROM translation_cards WHERE deck_id = ? AND COALESCE(deleted_at, '') = ''").all(writingDeckId);
+      for (const card of cards) {
+        const refs = target.prepare(
+          "SELECT DISTINCT essay_ref FROM writing_marks WHERE card_id = ? AND COALESCE(is_deleted, 0) = 0 AND COALESCE(essay_ref, '') <> ''",
+        ).all(card.id).map((row) => String(row.essay_ref || '').trim()).filter(Boolean);
+        if (!refs.length) continue;
+        const names = [...new Set(refs.map(resolveMaterialName).filter(Boolean))];
+        if (!names.length) continue;
+        const list = names;
+        const primary = names[0] || '写作';
+        target.prepare('UPDATE translation_cards SET tag = ?, tag_list = ?, updated_at = ? WHERE id = ?')
+          .run(primary, JSON.stringify(list), now, card.id);
+      }
+    })();
+    target.prepare("INSERT OR REPLACE INTO english_settings (key, value) VALUES ('writing_tag_backfill_v2', '1')").run();
+  } catch (error) {
+    console.warn('[英语学习] 回填写作词汇标签失败:', error?.message || error);
+  }
+}
+
+/**
+ * 一次性修复：历史写作卡片里出现「人工修改(覆盖内置)」这类错误来源标签
+ * （来源本应是真实出处，如模板/资料名「二元互促」）。仅针对写作词汇词库内、
+ * 标签命中「人工修改 / 覆盖内置」模式的卡片，按 source_ref / writing_marks 还原为真实资料名。
+ */
+function fixBadWritingTags(db) {
+  const target = db || getDb();
+  try {
+    target.exec('CREATE TABLE IF NOT EXISTS english_settings (key TEXT PRIMARY KEY, value TEXT)');
+    const flag = target.prepare("SELECT value FROM english_settings WHERE key = 'writing_bad_tag_fix_v1'").get();
+    if (flag && String(flag.value) === '1') return;
+  } catch {
+    return;
+  }
+  if (target.inTransaction) return;
+  let writingDeckId = '';
+  try {
+    writingDeckId = ensureSystemDecks(target).writingId;
+  } catch {
+    return;
+  }
+  const BAD = /人工修改|覆盖内置/;
+  // source_ref 形如「写作·二元互促 · 第3段·金句（…）」，取中间的出处名
+  const nameFromSourceRef = (ref) => {
+    const parts = String(ref || '').split('·').map((item) => item.trim()).filter(Boolean);
+    if (parts.length >= 2 && parts[0] === '写作') return parts[1];
+    return '';
+  };
+  const now = new Date().toISOString();
+  try {
+    target.transaction(() => {
+      const rows = target.prepare(
+        "SELECT id, tag, tag_list, source_ref FROM translation_cards WHERE deck_id = ? AND COALESCE(deleted_at, '') = ''",
+      ).all(writingDeckId);
+      for (const row of rows) {
+        const tags = parseTagList(row.tag_list);
+        if (row.tag) tags.push(String(row.tag));
+        const bad = [...new Set(tags.filter((item) => BAD.test(item)))];
+        if (!bad.length) continue;
+        let name = nameFromSourceRef(row.source_ref);
+        if (!name) {
+          try {
+            const mark = target.prepare(
+              "SELECT essay_ref FROM writing_marks WHERE card_id = ? AND COALESCE(is_deleted, 0) = 0 AND COALESCE(essay_ref, '') <> '' LIMIT 1",
+            ).get(row.id);
+            name = String(mark?.essay_ref || '').trim();
+          } catch { /* writing_marks 不存在时忽略 */ }
+        }
+        if (!name || BAD.test(name)) continue;
+        const next = new Set(parseTagList(row.tag_list));
+        bad.forEach((item) => next.delete(item));
+        next.add(name);
+        target.prepare('UPDATE translation_cards SET tag = ?, tag_list = ?, updated_at = ? WHERE id = ?')
+          .run(name, JSON.stringify([...next]), now, row.id);
+      }
+    })();
+    target.prepare("INSERT OR REPLACE INTO english_settings (key, value) VALUES ('writing_bad_tag_fix_v1', '1')").run();
+  } catch (error) {
+    console.warn('[英语学习] 修复写作卡片错误来源标签失败:', error?.message || error);
+  }
+}
+
+/**
+ * 一次性修复：历史上从词库删写作卡片时只软删了卡、没动 writing_marks，
+ * 导致「写作面板仍有标记、词库却查无此卡」。这里把仍有存活写作标记的软删卡片恢复。
+ * 仅处理「写作词汇」词库内的卡，避免误复活其它词库的卡。
+ */
+function restoreWritingMarkCards(db) {
+  const target = db || getDb();
+  try {
+    target.exec('CREATE TABLE IF NOT EXISTS english_settings (key TEXT PRIMARY KEY, value TEXT)');
+    const flag = target.prepare("SELECT value FROM english_settings WHERE key = 'writing_mark_card_restore_v1'").get();
+    if (flag && String(flag.value) === '1') return;
+  } catch {
+    return;
+  }
+  if (target.inTransaction) return;
+  const hasMarks = (() => {
+    try {
+      return Boolean(target.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'writing_marks'").get());
+    } catch {
+      return false;
+    }
+  })();
+  if (!hasMarks) return;
+  let writingDeckId = '';
+  try {
+    writingDeckId = ensureSystemDecks(target).writingId;
+  } catch {
+    return;
+  }
+  const now = new Date().toISOString();
+  try {
+    target.transaction(() => {
+      const rows = target.prepare(`
+        SELECT DISTINCT w.card_id AS card_id
+        FROM writing_marks w
+        JOIN translation_cards c ON c.id = w.card_id
+        WHERE w.is_deleted = 0 AND c.deck_id = ? AND COALESCE(c.deleted_at, '') <> ''
+      `).all(writingDeckId);
+      for (const row of rows) {
+        if (!row.card_id) continue;
+        target.prepare('UPDATE translation_cards SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, row.card_id);
+      }
+    })();
+    target.prepare("INSERT OR REPLACE INTO english_settings (key, value) VALUES ('writing_mark_card_restore_v1', '1')").run();
+  } catch (error) {
+    console.warn('[英语学习] 恢复写作标记卡片失败:', error?.message || error);
+  }
+}
+
+/** 给卡片追加一个资料标签（多标签，tag 记首个，tag_list 记全部） */
+function appendCardTag({ cardId, tag } = {}) {
+  const db = getDb();
+  const id = String(cardId || '');
+  const value = String(tag || '').trim();
+  if (!id || !value) return { ok: false };
+  const row = db.prepare('SELECT id, tag, tag_list FROM translation_cards WHERE id = ?').get(id);
+  if (!row) return { ok: false };
+  const tags = new Set(parseTagList(row.tag_list));
+  if (row.tag) tags.add(String(row.tag));
+  const existed = tags.has(value);
+  tags.add(value);
+  const list = [...tags];
+  db.prepare('UPDATE translation_cards SET tag = ?, tag_list = ?, updated_at = ? WHERE id = ?')
+    .run(row.tag || value, JSON.stringify(list), new Date().toISOString(), id);
+  return { ok: true, added: !existed, tags: list };
 }
 
 /** 旧库补齐本轮新增列：推荐表达中文注释（recommendations_json）与积累本星标（starred_at） */
@@ -212,18 +549,159 @@ function ensureExtraCardColumns(db) {
   const additions = [
     ['recommendations_json', 'TEXT'],
     ['starred_at', 'TEXT'],
+    ['mastered_at', 'TEXT'],
     ['display_en', 'TEXT'],
-    // 拓展词：AI 补的同根词 / 易混词，落在同一词库但不进复习队列
-    ['is_extension', 'INTEGER NOT NULL DEFAULT 0'],
-    ['ext_kind', 'TEXT'],
-    ['ext_parent_key', 'TEXT'],
-    ['ext_source', 'TEXT'],
   ];
   for (const [name, ddl] of additions) {
     if (!existing.has(name)) db.exec(`ALTER TABLE translation_cards ADD COLUMN ${name} ${ddl}`);
   }
-  db.exec('CREATE INDEX IF NOT EXISTS idx_cards_ext_parent ON translation_cards(ext_parent_key)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_cards_is_extension ON translation_cards(is_extension)');
+}
+
+/** 去重键：focus_key 优先（导入时已归一化），退回 lemma / focus_en，均转小写。 */
+function dedupeKeyOf(row) {
+  const key = String(row.focus_key || row.lemma || row.focus_en || '').trim().toLowerCase();
+  return key;
+}
+
+/**
+ * 卡片 ↔ 词库 多对多（同词共享同一张卡）：
+ *  1) 幂等建立 translation_card_decks 并回填（每张卡至少有一条 owner 归属）。
+ *  2) 一次性（english_settings: card_deck_merge_v1）把「跨词库重复的同一单词」合并到幸存卡：
+ *     其它库的同词卡 → 合并例句/推荐/别名、软删除；复习记录/错题/星标/会话改挂幸存卡；
+ *     幸存卡补上这些词库的归属（source='import'），因此同词在每本词库里都能看到同一张卡。
+ * 合并只在非事务态执行；失败不阻断（下次启动重试）。
+ */
+function ensureCardDeckLinks(db) {
+  const target = db || getDb();
+  const run = () => {
+    try { target.exec('CREATE TABLE IF NOT EXISTS english_settings (key TEXT PRIMARY KEY, value TEXT)'); } catch { /* ignore */ }
+    // 快速路径：一次性合并已完成 → 仅靠触发器维持链接，跳过昂贵的逐卡回填
+    try {
+      const flag = target.prepare("SELECT value FROM english_settings WHERE key = 'card_deck_merge_v1'").get();
+      if (flag && String(flag.value) === '1') return;
+    } catch { /* 无标记则继续首次初始化 */ }
+    // 首次：回填 + 合并 + 置位
+    try {
+      target.prepare(`
+        INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority)
+        SELECT id, deck_id, 'owner', 0 FROM translation_cards
+        WHERE COALESCE(deck_id, '') <> ''
+      `).run();
+    } catch { /* ignore */ }
+    try {
+      target.transaction(() => mergeDuplicateCards(target))();
+    } catch (error) {
+      console.warn('[英语学习] 同词跨库合并失败（下次启动重试）:', error?.message || error);
+      return;
+    }
+    try {
+      target.prepare("INSERT OR REPLACE INTO english_settings (key, value) VALUES ('card_deck_merge_v1', '1')").run();
+    } catch { /* 置位失败下次重试（合并幂等） */ }
+  };
+  if (target.inTransaction) { setImmediate(() => { try { ensureCardDeckLinks(target); } catch { /* ignore */ } }); return; }
+  run();
+}
+
+/**
+ * 遍历所有词，把「跨词库重复」的分到同一组。选幸存卡（复习进度最完整 → 有例句 → 最早创建），
+ * 组内其它卡合并进幸存卡后软删除。整个操作由调用方放在事务里。
+ */
+function mergeDuplicateCards(db) {
+  const rows = db.prepare(`
+    SELECT id, deck_id, focus_key, lemma, focus_en, answer_en, hint_zh, prompt_zh,
+      recommendations_json, alternatives_en, tag_list, starred_at, mastered_at, primary_category,
+      state, reps, stability, source_type, deleted_at, created_at
+    FROM translation_cards
+    WHERE COALESCE(legacy, 0) = 0
+  `).all();
+  const groups = new Map();
+  for (const row of rows) {
+    const key = dedupeKeyOf(row);
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const now = new Date().toISOString();
+  const linkOwner = db.prepare(`INSERT OR REPLACE INTO translation_card_decks (card_id, deck_id, source, priority, created_at) VALUES (?, ?, ?, ?, ?)`);
+  const linkImport = db.prepare(`INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at) VALUES (?, ?, 'import', 1, ?)`);
+
+  const mergeInto = (survivorId, dupIds, dupDecks, dupRows) => {
+    if (!dupIds.length) return;
+    // 合并例句（paper_examples / card examples），按 text_hash 去重
+    const ensureHash = (() => { try { return require('./english/paper/normalize.js').textHash; } catch { return () => ''; } })();
+    const survivorEx = db.prepare('SELECT text, text_hash FROM paper_examples WHERE card_id = ? AND is_deleted = 0').all(survivorId);
+    const seenHash = new Set(survivorEx.map((e) => String(e.text_hash || '') || String(ensureHash(e.text || ''))));
+    for (const dupId of dupIds) {
+      let exs = [];
+      try { exs = db.prepare('SELECT * FROM paper_examples WHERE card_id = ? AND is_deleted = 0').all(dupId); } catch { exs = []; }
+      for (const ex of exs) {
+        const hash = String(ex.text_hash || '') || String(ensureHash(ex.text || ''));
+        const hasPrimary = db.prepare('SELECT id FROM paper_examples WHERE card_id = ? AND is_primary = 1 AND is_deleted = 0').get(survivorId);
+        if (hash && seenHash.has(hash)) continue;
+        seenHash.add(hash);
+        try {
+          db.prepare('UPDATE paper_examples SET card_id = ?, is_primary = ?, updated_at = ? WHERE id = ?')
+            .run(survivorId, hasPrimary ? 0 : (ex.is_primary ? 1 : 0), now, ex.id);
+        } catch { /* ignore */ }
+      }
+      // 复习记录 / 错题本 / 会话 / 分类历史 改挂幸存卡
+      try { db.prepare('UPDATE translation_reviews SET card_id = ? WHERE card_id = ?').run(survivorId, dupId); } catch { /* ignore */ }
+      try {
+        const wb = db.prepare('SELECT wrong_count, last_wrong_at FROM translation_wrong_book WHERE card_id = ?').get(dupId);
+        if (wb) {
+          const cur = db.prepare('SELECT wrong_count FROM translation_wrong_book WHERE card_id = ?').get(survivorId);
+          if (cur) {
+            db.prepare('UPDATE translation_wrong_book SET wrong_count = wrong_count + ?, last_wrong_at = COALESCE(last_wrong_at, ?) WHERE card_id = ?')
+              .run(Number(wb.wrong_count) || 0, wb.last_wrong_at || now, survivorId);
+            db.prepare('DELETE FROM translation_wrong_book WHERE card_id = ?').run(dupId);
+          } else {
+            db.prepare('UPDATE translation_wrong_book SET card_id = ? WHERE card_id = ?').run(survivorId, dupId);
+          }
+        }
+      } catch { /* ignore */ }
+      try { db.prepare('UPDATE card_sessions SET card_id = ? WHERE card_id = ?').run(survivorId, dupId); } catch { /* ignore */ }
+      try { db.prepare('UPDATE category_history SET card_id = ? WHERE card_id = ?').run(survivorId, dupId); } catch { /* ignore */ }
+      // 软删除重复卡
+      try { db.prepare('UPDATE translation_cards SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, dupId); } catch { /* ignore */ }
+    }
+    // 合并推荐表达到幸存卡
+    try {
+      const surv = db.prepare('SELECT recommendations_json, alternatives_en, tag_list, starred_at, mastered_at FROM translation_cards WHERE id = ?').get(survivorId);
+      let recs = parseRecommendations(surv?.recommendations_json);
+      const seen = new Set(recs.map((r) => String(r.en || '').toLowerCase()));
+      for (const row of dupRows) {
+        for (const r of parseRecommendations(row.recommendations_json)) {
+          const k = String(r.en || '').toLowerCase();
+          if (k && !seen.has(k)) { seen.add(k); recs.push(r); }
+        }
+      }
+      const starred = surv?.starred_at || dupRows.find((r) => r.starred_at)?.starred_at || null;
+      const mastered = surv?.mastered_at || dupRows.find((r) => r.mastered_at)?.mastered_at || null;
+      db.prepare('UPDATE translation_cards SET recommendations_json = ?, starred_at = ?, mastered_at = ?, updated_at = ? WHERE id = ?')
+        .run(recs.length ? JSON.stringify(recs) : null, starred, mastered, now, survivorId);
+    } catch { /* ignore */ }
+    // 幸存卡补齐这些重复卡所在词库的归属
+    for (const deckId of dupDecks) { try { linkImport.run(survivorId, deckId, now); } catch { /* ignore */ } }
+  };
+
+  for (const [key, list] of groups) {
+    const live = list.filter((r) => !r.deleted_at);
+    // 只有一张活卡也允许（它可能已含多个 deck，走链接补齐即可）；重点是 ≥2 张活卡的合并
+    if (live.length === 0) continue;
+    const decks = [...new Set(live.map((r) => r.deck_id).filter(Boolean))];
+    if (live.length >= 2) {
+      const score = (r) => (Number(r.state) !== 0 ? 1000 : 0) + (Number(r.reps) || 0) * 10 + (r.answer_en ? 1 : 0);
+      const sorted = [...live].sort((a, b) => score(b) - score(a) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      const survivor = sorted[0];
+      const dups = sorted.slice(1);
+      mergeInto(survivor.id, dups.map((r) => r.id), decks, dups);
+      try { linkOwner.run(survivor.id, survivor.deck_id, 'owner', 0, now); } catch { /* ignore */ }
+      for (const deckId of decks) { if (deckId !== survivor.deck_id) { try { linkImport.run(survivor.id, deckId, now); } catch { /* ignore */ } } }
+    } else {
+      // 单活卡：确保其在所有历史归属词库里可见（同词曾被软删/移动过的情况）
+      for (const deckId of decks) { try { linkImport.run(live[0].id, deckId, now); } catch { /* ignore */ } }
+    }
+  }
 }
 
 /**
@@ -234,7 +712,7 @@ function ensureV2(db) {
   return phraseMigrate.migrateV2(db);
 }
 
-const CATEGORY_LABELS = { new: '生词', writing: '写作词汇', phrase: '词组' };
+const CATEGORY_LABELS = { new: '生词', rare: '熟词僻义', writing: '写作词汇', phrase: '词组', mastered: '熟词' };
 const CATEGORY_PRIORITY = ['writing', 'phrase', 'new'];
 
 function parseCategories(value, fallback = 'new') {
@@ -277,18 +755,20 @@ function setCardCategory({ cardId, primary, categories, source = 'user' } = {}) 
   const id = String(cardId || '').trim();
   if (!id) throw new Error('缺少卡片 id');
   const target = CATEGORY_LABELS[primary] ? primary : '';
-  if (!target) throw new Error('分类必须是 new / writing / phrase');
-  const row = db.prepare('SELECT id, primary_category, categories FROM translation_cards WHERE id = ?').get(id);
+  if (!target) throw new Error('分类必须是 new / rare / writing / phrase / mastered');
+  const row = db.prepare('SELECT id, primary_category, categories, mastered_at FROM translation_cards WHERE id = ?').get(id);
   if (!row) throw new Error('卡片不存在');
   const list = serializeCategories(categories || parseCategories(row.categories, row.primary_category), target);
   const now = new Date().toISOString();
+  // 熟词与 mastered_at 保持同步：归入「熟词」写入时间戳，离开则清空
+  const masteredAt = target === 'mastered' ? (row.mastered_at || now) : null;
   db.transaction(() => {
-    db.prepare("UPDATE translation_cards SET primary_category = ?, categories = ?, origin = ?, updated_at = ? WHERE id = ?")
-      .run(target, list, source, now, id);
+    db.prepare("UPDATE translation_cards SET primary_category = ?, categories = ?, origin = ?, mastered_at = ?, updated_at = ? WHERE id = ?")
+      .run(target, list, source, masteredAt, now, id);
     db.prepare('INSERT INTO category_history (card_id, from_category, to_category, source, changed_at) VALUES (?, ?, ?, ?, ?)')
       .run(id, row.primary_category || 'new', target, source, now);
   })();
-  return { success: true, cardId: id, primary: target, categories: parseCategories(list, target) };
+  return { success: true, cardId: id, primary: target, categories: parseCategories(list, target), mastered: target === 'mastered' };
 }
 
 /**
@@ -307,6 +787,32 @@ function setCardStar({ cardId, starred } = {}) {
   db.prepare('UPDATE translation_cards SET starred_at = ?, updated_at = ? WHERE id = ?')
     .run(next ? now : null, now, id);
   return { success: true, cardId: id, starred: next };
+}
+
+/**
+ * 标记 / 取消「熟词」：写入 mastered_at，并同步 primary_category（熟词 / 原分类）。
+ * 熟词不再进入学习与复习队列（getQueue / practice 均按 mastered_at 过滤）。
+ */
+function setCardMastered({ cardId, mastered } = {}) {
+  ensureSchema();
+  const db = getDb();
+  const id = String(cardId || '').trim();
+  if (!id) throw new Error('缺少卡片 id');
+  const row = db.prepare('SELECT id, primary_category, categories, mastered_at FROM translation_cards WHERE id = ?').get(id);
+  if (!row) throw new Error('卡片不存在');
+  const next = mastered === undefined ? !row.mastered_at : Boolean(mastered);
+  const now = new Date().toISOString();
+  // 取消熟词时，尽量从历史 categories 里还原一个非「熟词」的原分类
+  const restored = parseCategories(row.categories, row.primary_category).filter((item) => item !== 'mastered' && item !== 'rare');
+  const target = next ? 'mastered' : (restored[0] || 'new');
+  const list = serializeCategories(parseCategories(row.categories, row.primary_category), target);
+  db.transaction(() => {
+    db.prepare('UPDATE translation_cards SET mastered_at = ?, primary_category = ?, categories = ?, updated_at = ? WHERE id = ?')
+      .run(next ? (row.mastered_at || now) : null, target, list, now, id);
+    db.prepare('INSERT INTO category_history (card_id, from_category, to_category, source, changed_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, row.primary_category || 'new', target, 'user', now);
+  })();
+  return { success: true, cardId: id, mastered: next, primary: target, categories: parseCategories(list, target) };
 }
 
 /** 规则重算：只处理未被用户改过的卡片，保证人工覆盖不被覆盖 */
@@ -339,13 +845,8 @@ function reclassifyCards() {
 
 function getCategoryStats() {
   ensureSchema();
-  // 拓展词不计入分类统计：它们默认不进学习队列，混进来会让「生词 1903」这类数字虚高
-  const rows = getDb().prepare(`
-    SELECT primary_category AS category, COUNT(*) AS count FROM translation_cards
-    WHERE COALESCE(deleted_at, '') = '' AND COALESCE(is_extension, 0) = 0
-    GROUP BY primary_category
-  `).all();
-  const stats = { new: 0, rare: 0, writing: 0, phrase: 0 };
+  const rows = getDb().prepare("SELECT primary_category AS category, COUNT(*) AS count FROM translation_cards WHERE COALESCE(deleted_at, '') = '' GROUP BY primary_category").all();
+  const stats = { new: 0, rare: 0, writing: 0, phrase: 0, mastered: 0 };
   for (const row of rows) {
     if (stats[row.category] !== undefined) stats[row.category] = row.count;
   }
@@ -541,24 +1042,6 @@ function rebuildLibrary({ confirm = false } = {}) {
     return { success: false, code: 'E-SCHEMA-003', message: `重建失败：${error.message}`, backupRel };
   }
   return { success: true, backupRel, before, deleted };
-}
-
-/** 清理旧整句卡（legacy=1）及其复习/错词/卡次记录；词组卡不受影响 */
-function purgeLegacyCards({ confirm = false } = {}) {
-  if (confirm !== true) {
-    return { success: false, code: 'E-CONFIRM-REQUIRED', message: '清理旧卡需要二次确认' };
-  }
-  ensureSchema();
-  const db = getDb();
-  const count = db.prepare('SELECT COUNT(*) AS n FROM translation_cards WHERE COALESCE(legacy, 0) = 1').get().n;
-  if (!count) return { success: true, removed: 0 };
-  db.transaction(() => {
-    db.prepare('DELETE FROM translation_reviews WHERE card_id IN (SELECT id FROM translation_cards WHERE COALESCE(legacy, 0) = 1)').run();
-    db.prepare('DELETE FROM translation_wrong_book WHERE card_id IN (SELECT id FROM translation_cards WHERE COALESCE(legacy, 0) = 1)').run();
-    db.prepare('DELETE FROM card_sessions WHERE card_id IN (SELECT id FROM translation_cards WHERE COALESCE(legacy, 0) = 1)').run();
-    db.prepare('DELETE FROM translation_cards WHERE COALESCE(legacy, 0) = 1').run();
-  })();
-  return { success: true, removed: count };
 }
 
 /** 启动初始化插件库：空库先留存副本，再建 v1 四表；重复执行幂等 */
@@ -911,6 +1394,18 @@ function mergeSubsumedItems(items = []) {
   };
 }
 
+/** 追加一条例句到例句库（按 focus_key + text_hash 去重），供「同词共享卡片」合并多例句。 */
+function addExampleRow(db, cardId, text, translation = '') {
+  try {
+    const examples = require('./english/paper/examples.js');
+    examples.attach({ getDb });
+    const card = db.prepare('SELECT focus_en FROM translation_cards WHERE id = ?').get(cardId);
+    const focus = card?.focus_en || '';
+    if (!focus) return { ok: false };
+    return examples.upsert({ cardId, focus, example: text, sourceLabel: translation || '', origin: 'import' });
+  } catch { return { ok: false }; }
+}
+
 function importFile(filePath, options = {}) {
   ensureSchema();
   if (!filePath || !fs.existsSync(filePath)) throw new Error('文件不存在');
@@ -938,6 +1433,8 @@ function importFile(filePath, options = {}) {
   const deckId = existing?.id || makeId('trdeck');
   let inserted = 0;
   let skipped = 0;
+  let mergedContent = 0;
+  let linkedContent = 0;
 
   const readyItems = mergedItems.filter((item) => item.extraction_status === 'ready');
   const needsReview = mergedItems.filter((item) => item.extraction_status === 'needs_review');
@@ -968,8 +1465,57 @@ function importFile(filePath, options = {}) {
         headword = ?, source_type = 'import', source_ref = ?, updated_at = ?
       WHERE id = ?
     `);
+    // 同词共享同一张卡：导入时按 focus_key 找既有卡，命中则只补内容 + 补词库归属，不再新建重复卡
+    const findExisting = db.prepare(`
+      SELECT id FROM translation_cards
+      WHERE focus_key = ? AND COALESCE(deleted_at, '') = '' AND COALESCE(legacy, 0) = 0
+      ORDER BY (COALESCE(state, 0) <> 0) DESC, COALESCE(reps, 0) DESC, created_at ASC LIMIT 1
+    `);
+    const linkDeck = db.prepare(`INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at) VALUES (?, ?, 'import', 1, ?)`);
+    const sampleRecs = (card) => parseRecommendations(card.recommendations_json);
+    // 把导入内容/短语/例句并进既有卡：只补空、只增不覆盖（保留用户手工编辑）
+    const mergeIntoExisting = (cardId, item) => {
+      const cur = db.prepare('SELECT prompt_zh, answer_en, hint_zh, hint_note, recommendations_json, alternatives_en, accepted_answers, pitfall FROM translation_cards WHERE id = ?').get(cardId);
+      if (!cur) return false;
+      const recs = sampleRecs(cur);
+      const seen = new Set(recs.map((r) => String(r.en || '').toLowerCase()));
+      for (const rec of (Array.isArray(item.__recommended) ? item.__recommended : [])) {
+        const k = String(rec?.en || '').toLowerCase();
+        if (k && !seen.has(k)) { seen.add(k); recs.push({ en: rec.en, zh: rec.zh || '' }); }
+      }
+      let changed = false;
+      const nextExample = !cur.answer_en && item.example_en ? item.example_en : cur.answer_en;
+      if (nextExample !== cur.answer_en) changed = true;
+      const nextExampleZh = !cur.prompt_zh && item.context_zh ? item.context_zh : cur.prompt_zh;
+      const nextHint = !cur.hint_zh && item.hint_zh ? item.hint_zh : cur.hint_zh;
+      const nextRecs = JSON.stringify(recs.map((r) => ({ en: r.en, zh: r.zh || '' })));
+      if (nextRecs !== JSON.stringify(sampleRecs(cur))) changed = true;
+      if (changed) {
+        db.prepare('UPDATE translation_cards SET prompt_zh = ?, answer_en = ?, hint_zh = ?, recommendations_json = ?, updated_at = ? WHERE id = ?')
+          .run(nextExampleZh, nextExample, nextHint, recs.length ? nextRecs : cur.recommendations_json, now.toISOString(), cardId);
+        // 新例句入库（去重），供「观看单词」多例句列表
+        if (nextExample !== cur.answer_en && item.example_en) {
+          try { addExampleRow(db, cardId, item.example_en, item.context_zh); } catch { /* ignore */ }
+        }
+      }
+      return changed;
+    };
 
     for (const item of readyItems) {
+      const focus = String(item.focus_en || '');
+      const lemmaKey = (normalizeVariant(focus).slice(0, 120) || normalizeVariant(item.example_en).slice(0, 120) || focus);
+      const focusKey = lemmaKey.toLowerCase();
+      // ① 已有同词卡：并入内容 + 补词库归属
+      const dup = focusKey ? findExisting.get(focusKey) : null;
+      if (dup && dup.id) {
+        const didMerge = mergeIntoExisting(dup.id, item);
+        linkDeck.run(dup.id, deckId, now.toISOString());
+        skipped += 1;
+        linkedContent += 1;
+        if (didMerge) mergedContent += 1;
+        continue;
+      }
+      // ② 新词：正常插入
       const id = makeId('trcard');
       const category = classifyCard({
         prompt: item.context_zh,
@@ -998,12 +1544,10 @@ function importFile(filePath, options = {}) {
         skipped += 1;
         continue;
       }
-      const focus = String(item.focus_en || '');
-      const lemma = normalizeVariant(focus).slice(0, 120) || normalizeVariant(item.example_en).slice(0, 120);
       const updated = updateFocus.run(
         focus, item.focus_blocks, item.accepted_answers, item.hint_zh, item.hint_note,
         item.tag_list, item.focus_type, item.extract_version, item.confidence,
-        lemma, focus, filePath, now.toISOString(), id,
+        lemmaKey, focus, filePath, now.toISOString(), id,
       );
       if (updated.changes === 0) {
         db.prepare('DELETE FROM translation_cards WHERE id = ?').run(id);
@@ -1035,6 +1579,8 @@ function importFile(filePath, options = {}) {
     ready: readyItems.length,
     inserted,
     skipped,
+    mergedContent,
+    linkedContent,
     merged: mergedResult.merged,
     needsReview: needsReview.length,
     rejected: rejected.length,
@@ -1139,8 +1685,12 @@ function addCardFromPaper({
   })();
   if (!changes) {
     const row = db.prepare(`
-      SELECT id FROM translation_cards WHERE deck_id = ? AND prompt_zh = ? AND answer_en = ?
+      SELECT id, deleted_at FROM translation_cards WHERE deck_id = ? AND prompt_zh = ? AND answer_en = ?
     `).get(deckId, promptZh, example);
+    // 命中唯一约束的既可能是「同词不同出处」的去重，也可能是曾被删除的卡：后者要复活，否则词库永远看不到
+    if (row?.id && row.deleted_at) {
+      db.prepare('UPDATE translation_cards SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(nowIso, row.id);
+    }
     return { success: true, cardId: row?.id || '', duplicate: true, deck: { id: deckId, name, subject } };
   }
   return { success: true, cardId, duplicate: false, deck: { id: deckId, name, subject } };
@@ -1150,7 +1700,23 @@ function addCardFromPaper({
  * 编辑词库卡片：单词/lemma 只读；允许改释义、例句、来源、分类、避坑。
  * 不改 due_at/复习状态；例句改动同步主例句，冲突时只改卡片快照。
  */
-function updateCard({ cardId, hintZh, exampleZh, exampleEn, sourceRef, category, note } = {}) {
+/**
+ * 规范化音标输入：接受 "/ˈwɜːd/ /wɝːd/"、无斜杠、带多余空白等写法。
+ * 规则：去首尾空白→把每一段（按空白/中点分隔）各自包成 /…/；空串返回 ''。
+ */
+function normalizePron(value) {
+  const raw = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  // 已经带斜杠的多段（英/美）逐段清理空壳斜杠后重组
+  const parts = raw.split(/\s*[·/]\s*/).map((item) => item.replace(/[/]/g, '').trim()).filter(Boolean);
+  if (!parts.length) return '';
+  return parts.map((p) => `/${p}/`).slice(0, 2).join(' ').slice(0, 60);
+}
+
+function updateCard({
+  cardId, hintZh, exampleZh, exampleEn, sourceRef, category, note,
+  pron, tag, acceptedAnswers, hintNote, displayEn,
+} = {}) {
   ensureSchema();
   const db = getDb();
   const row = db.prepare(`
@@ -1158,6 +1724,11 @@ function updateCard({ cardId, hintZh, exampleZh, exampleEn, sourceRef, category,
     WHERE id = ? AND COALESCE(deleted_at, '') = ''
   `).get(String(cardId || ''));
   if (!row) return { ok: false, code: 'E-REV-404', message: '卡片不存在' };
+  // tag_list 不在 CARD_COLUMNS 里（避免污染卡片列表对象），编辑标签时单独取原值
+  const rowTagList = (() => {
+    try { return db.prepare('SELECT tag_list FROM translation_cards WHERE id = ?').get(row.id)?.tag_list || null; }
+    catch { return null; }
+  })();
 
   const meaning = cleanText(hintZh) || row.hint_zh || row.prompt_zh || '';
   if (!meaning) return { ok: false, code: 'E-REV-101', message: '释义不能为空' };
@@ -1171,16 +1742,49 @@ function updateCard({ cardId, hintZh, exampleZh, exampleEn, sourceRef, category,
   const source = sourceRef === undefined
     ? row.source_ref
     : (String(sourceRef || '').slice(0, 300) || null);
+  // —— 新增可编辑字段：undefined = 保持原值（沿用既有「只改显式传入项」的语义，避免误覆盖）——
+  // 音标：观看页/小测题面读取 pron，编辑后可即时生效（统一成 /.../ 包裹，空则清空）
+  const nextPron = pron === undefined
+    ? (row.pron || null)
+    : (normalizePron(pron) || null);
+  // 标签：tag 是主标签，tag_list 承载多标签（词库第一栏/筛选按 tag_list 展开）
+  const nextTag = tag === undefined ? row.tag : (String(tag || '').trim().slice(0, 40) || null);
+  // 近义答案 accepted_answers：仅作记忆参考，不参与语音听写小测判分（小测只认听到的原词）。只收短条目
+  const nextAccepted = acceptedAnswers === undefined
+    ? row.accepted_answers
+    : JSON.stringify(
+      (Array.isArray(acceptedAnswers) ? acceptedAnswers : String(acceptedAnswers || '').split(/[,，/]/))
+        .map((item) => String(item || '').trim())
+        .filter((item) => item && item.length <= 60 && item.toLowerCase() !== String(row.focus_en || '').toLowerCase())
+        .slice(0, 12),
+    );
+  // 释义补充 hint_note：记忆树/分类里作为辅助说明
+  const nextHintNote = hintNote === undefined
+    ? row.hint_note
+    : (String(hintNote || '').trim().slice(0, 200) || null);
+  // 展示形 display_en：卡片/列表/移动端优先显示这个（大小写、连字符等），空则回退 focus_en
+  const nextDisplayEn = displayEn === undefined
+    ? row.display_en
+    : (String(displayEn || '').trim().slice(0, 80) || null);
   const now = new Date().toISOString();
 
   db.transaction(() => {
     db.prepare(`
       UPDATE translation_cards SET prompt_zh = ?, hint_zh = ?, answer_en = ?, pitfall = ?,
-        primary_category = ?, categories = ?, source_ref = ?, updated_at = ? WHERE id = ?
+        primary_category = ?, categories = ?, source_ref = ?,
+        pron = ?, tag = ?, tag_list = ?, accepted_answers = ?, hint_note = ?, display_en = ?,
+        updated_at = ? WHERE id = ?
     `).run(
       sentenceZh, meaning, example,
       note === undefined ? row.pitfall : (String(note || '').trim() || null),
-      cat, serializeCategories([cat], cat), source, now, row.id,
+      cat, serializeCategories([cat], cat), source,
+      nextPron, nextTag,
+      // tag_list：主标签变了就重建（保留其它旧标签），否则不动
+      nextTag === row.tag
+        ? rowTagList
+        : JSON.stringify([...new Set([String(nextTag || '').trim(), ...parseTagList(rowTagList)].filter(Boolean))]),
+      nextAccepted, nextHintNote, nextDisplayEn,
+      now, row.id,
     );
 
     const textChanged = Boolean(example) && example !== row.answer_en;
@@ -1220,34 +1824,61 @@ function updateCard({ cardId, hintZh, exampleZh, exampleEn, sourceRef, category,
 function listDecks() {
   ensureSchema();
   const now = new Date().toISOString();
+  // 多对多：某词库的「卡片数」= 归属或收录该库的存活卡（不含拓展词）；
+  // 新卡/到期也只统计正式卡（拓展词默认不进复习队列，避免数字虚高）。
   return getDb().prepare(`
     SELECT d.*,
-      (SELECT COUNT(*) FROM translation_cards c WHERE c.deck_id = d.id) AS card_count,
-      (SELECT COUNT(*) FROM translation_cards c WHERE c.deck_id = d.id AND c.state = 0 AND COALESCE(c.is_extension, 0) = 0) AS new_count,
-      (SELECT COUNT(*) FROM translation_cards c WHERE c.deck_id = d.id AND c.state <> 0 AND c.due_at <= ? AND COALESCE(c.is_extension, 0) = 0) AS due_count,
-      (SELECT COUNT(*) FROM translation_cards c WHERE c.deck_id = d.id AND COALESCE(c.is_extension, 0) = 1) AS ext_count
+      (SELECT COUNT(*) FROM translation_card_decks l JOIN translation_cards c ON c.id = l.card_id
+        WHERE l.deck_id = d.id AND COALESCE(c.deleted_at, '') = '' AND COALESCE(c.is_extension, 0) = 0) AS card_count,
+      (SELECT COUNT(*) FROM translation_card_decks l JOIN translation_cards c ON c.id = l.card_id
+        WHERE l.deck_id = d.id AND c.state = 0 AND COALESCE(c.deleted_at, '') = '' AND COALESCE(c.is_extension, 0) = 0) AS new_count,
+      (SELECT COUNT(*) FROM translation_card_decks l JOIN translation_cards c ON c.id = l.card_id
+        WHERE l.deck_id = d.id AND c.state <> 0 AND c.due_at <= ? AND COALESCE(c.deleted_at, '') = '' AND COALESCE(c.is_extension, 0) = 0) AS due_count,
+      (SELECT COUNT(*) FROM translation_card_decks l JOIN translation_cards c ON c.id = l.card_id
+        WHERE l.deck_id = d.id AND COALESCE(c.is_extension, 0) = 1 AND COALESCE(c.deleted_at, '') = '') AS ext_count
     FROM translation_decks d
     ORDER BY d.created_at DESC
   `).all(now);
 }
 
-function listTags() {
+/**
+ * 词库第一栏标签：只统计「指定词库」里实际存在的标签（多标签从 tag_list 展开）。
+ * 不传 deckId 时退回全局汇总。
+ */
+function listTags(filters = {}) {
   ensureSchema();
-  return getDb().prepare(`
-    SELECT tag, COUNT(*) AS count
-    FROM translation_cards
-    WHERE tag IS NOT NULL AND tag <> ''
-    GROUP BY tag
-    ORDER BY count DESC, tag ASC
-  `).all();
+  const db = getDb();
+  const deckId = filters && filters.deckId ? String(filters.deckId) : '';
+  let where = "COALESCE(c.deleted_at, '') = ''";
+  const params = [];
+  if (deckId) {
+    where += ' AND EXISTS (SELECT 1 FROM translation_card_decks l WHERE l.card_id = c.id AND l.deck_id = ?)';
+    params.push(deckId);
+  } else if (filters && filters.starred) {
+    where += ' AND starred_at IS NOT NULL';
+  }
+  const rows = db.prepare(`SELECT c.tag, c.tag_list FROM translation_cards c WHERE ${where}`).all(...params);
+  const counts = new Map();
+  for (const row of rows) {
+    const tags = new Set(parseTagList(row.tag_list));
+    if (row.tag) tags.add(String(row.tag));
+    for (const item of tags) {
+      const key = String(item || '').trim();
+      if (!key) continue;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
 const CARD_COLUMNS = `id, deck_id, subject, source_no, prompt_zh, answer_en, tag, trigger_zh,
   pattern_en, alternatives_en, pitfall, state, due_at, stability, difficulty, elapsed_days,
   scheduled_days, reps, lapses, last_review_at, created_at, updated_at,
-  primary_category, categories, origin,
+  primary_category, categories, origin, source_type,
   focus_en, focus_blocks, accepted_answers, hint_zh, hint_note, focus_type, card_kind,
-  extraction_status, legacy, extract_version, recommendations_json, starred_at, source_ref, display_en, pron,
+  extraction_status, legacy, extract_version, recommendations_json, starred_at, mastered_at, source_ref, display_en, pron,
   is_extension, ext_kind, ext_parent_key`;
 
 /**
@@ -1326,7 +1957,9 @@ function decorateCard(row) {
     accepted_answers: parseJsonArray(row.accepted_answers),
     recommendations: parseRecommendations(row.recommendations_json),
     starred: Boolean(row.starred_at),
-    isExtension: Boolean(Number(row.is_extension) || 0),
+    mastered: Boolean(row.mastered_at) || row.primary_category === 'mastered',
+    isExtension: Boolean(row.is_extension),
+    is_extension: Boolean(row.is_extension),
     extKind: row.ext_kind || '',
     extParentKey: row.ext_parent_key || '',
     example_match: matchExample({
@@ -1351,10 +1984,21 @@ function decorateCards(rows) {
 function buildCardFilter(filters = {}) {
   const clauses = [];
   const params = [];
-  if (filters.deckId) { clauses.push('deck_id = ?'); params.push(filters.deckId); }
-  if (filters.tag) { clauses.push('tag = ?'); params.push(filters.tag); }
+  if (filters.deckId) {
+    // 多对多：卡片归属（owner）或任一收录（import）该词的词库都算「在本词库」；
+    // 兜底 deck_id = ? 覆盖尚未补链接的极少数卡（如扩展词运行期直接插入）。
+    clauses.push('(deck_id = ? OR EXISTS (SELECT 1 FROM translation_card_decks l WHERE l.card_id = translation_cards.id AND l.deck_id = ?))');
+    params.push(filters.deckId, filters.deckId);
+  }
+  if (filters.tag) {
+    // 多标签：tag 主标签命中，或 tag_list（JSON 数组）包含该标签
+    clauses.push('(tag = ? OR (tag_list IS NOT NULL AND tag_list LIKE ?))');
+    params.push(filters.tag, `%${JSON.stringify(String(filters.tag))}%`);
+  }
   if (filters.category) { clauses.push('primary_category = ?'); params.push(filters.category); }
   if (filters.subject) { clauses.push('subject = ?'); params.push(filters.subject); }
+  if (filters.extensions === 'exclude') clauses.push('COALESCE(is_extension, 0) = 0');
+  else if (filters.extensions === 'only') clauses.push('COALESCE(is_extension, 0) = 1');
   if (filters.keyword) {
     clauses.push('(focus_en LIKE ? OR hint_zh LIKE ? OR prompt_zh LIKE ? OR tag LIKE ?)');
     const like = `%${String(filters.keyword).trim()}%`;
@@ -1362,9 +2006,6 @@ function buildCardFilter(filters = {}) {
   }
   if (filters.wrongOnly) clauses.push('id IN (SELECT card_id FROM translation_wrong_book WHERE resolved_at IS NULL)');
   if (filters.starred) clauses.push('starred_at IS NOT NULL');
-  // 拓展词筛选：'only' 只看 AI 补的同根/易混词，'exclude' 只看正式卡
-  if (filters.extensions === 'only') clauses.push('COALESCE(is_extension, 0) = 1');
-  else if (filters.extensions === 'exclude') clauses.push('COALESCE(is_extension, 0) = 0');
   clauses.push("COALESCE(deleted_at, '') = ''");
   return { where: `WHERE ${clauses.join(' AND ')}`, params };
 }
@@ -1396,17 +2037,16 @@ function getQueue(options = {}) {
   const db = getDb();
   const now = new Date().toISOString();
   const newLimit = Math.min(Math.max(Number(options.newLimit) || NEW_CARD_LIMIT, 0), 200);
+  const baseWhere = "COALESCE(legacy, 0) = 0 AND COALESCE(deleted_at, '') = '' AND COALESCE(mastered_at, '') = '' AND COALESCE(primary_category, '') <> 'mastered' AND COALESCE(is_extension, 0) = 0";
   const due = db.prepare(`
     SELECT ${CARD_COLUMNS} FROM translation_cards
-    WHERE state <> 0 AND due_at <= ? AND COALESCE(legacy, 0) = 0 AND COALESCE(deleted_at, '') = ''
-      AND COALESCE(is_extension, 0) = 0
+    WHERE state <> 0 AND due_at <= ? AND ${baseWhere}
     ORDER BY due_at ASC, source_no ASC
     LIMIT 200
   `).all(now);
   const fresh = db.prepare(`
     SELECT ${CARD_COLUMNS} FROM translation_cards
-    WHERE state = 0 AND COALESCE(legacy, 0) = 0 AND COALESCE(deleted_at, '') = ''
-      AND COALESCE(is_extension, 0) = 0
+    WHERE state = 0 AND ${baseWhere}
     ORDER BY deck_id ASC, source_no ASC, created_at ASC
     LIMIT ?
   `).all(newLimit);
@@ -1414,12 +2054,52 @@ function getQueue(options = {}) {
     ...due.map((card) => ({ ...card, queueKind: 'due' })),
     ...fresh.map((card) => ({ ...card, queueKind: 'new' })),
   ];
+
+  // 分类复习池：写作词（词组 + 写作词汇，默写）与阅读词（生词，中英匹配）。
+  // 各自「到期优先、再补新词」，并分别限额，供两段式复习按数量取用。
+  const writingLimit = Math.min(Math.max(Number(options.writingLimit) || 0, 0), 200);
+  const readingLimit = Math.min(Math.max(Number(options.readingLimit) || 0, 0), 200);
+  const buildPool = (categories, limit) => {
+    if (!limit || !categories.length) return [];
+    const marks = categories.map(() => '?').join(',');
+    const dueRows = db.prepare(`
+      SELECT ${CARD_COLUMNS} FROM translation_cards
+      WHERE state <> 0 AND due_at <= ? AND ${baseWhere} AND primary_category IN (${marks})
+      ORDER BY due_at ASC, source_no ASC
+      LIMIT ?
+    `).all(now, ...categories, limit);
+    const remain = limit - dueRows.length;
+    const freshRows = remain > 0 ? db.prepare(`
+      SELECT ${CARD_COLUMNS} FROM translation_cards
+      WHERE state = 0 AND ${baseWhere} AND primary_category IN (${marks})
+      ORDER BY deck_id ASC, source_no ASC, created_at ASC
+      LIMIT ?
+    `).all(...categories, remain) : [];
+    return [
+      ...dueRows.map((card) => ({ ...card, queueKind: 'due' })),
+      ...freshRows.map((card) => ({ ...card, queueKind: 'new' })),
+    ];
+  };
+  const writingCards = writingLimit ? decorateCards(buildPool(['writing', 'phrase'], writingLimit)) : [];
+  const readingCards = readingLimit ? decorateCards(buildPool(['new'], readingLimit)) : [];
+  const categoryAvailable = (categories) => {
+    const marks = categories.map(() => '?').join(',');
+    return db.prepare(`
+      SELECT COUNT(*) AS n FROM translation_cards
+      WHERE ${baseWhere} AND primary_category IN (${marks})
+    `).get(...categories).n;
+  };
+
   return {
     cards: decorateCards(merged),
+    writingCards,
+    readingCards,
     counts: {
-      due: db.prepare("SELECT COUNT(*) AS n FROM translation_cards WHERE state <> 0 AND due_at <= ? AND COALESCE(deleted_at, '') = '' AND COALESCE(is_extension, 0) = 0").get(now).n,
-      new: db.prepare("SELECT COUNT(*) AS n FROM translation_cards WHERE state = 0 AND COALESCE(deleted_at, '') = '' AND COALESCE(is_extension, 0) = 0").get().n,
+      due: db.prepare(`SELECT COUNT(*) AS n FROM translation_cards WHERE state <> 0 AND due_at <= ? AND ${baseWhere}`).get(now).n,
+      new: db.prepare(`SELECT COUNT(*) AS n FROM translation_cards WHERE state = 0 AND ${baseWhere}`).get().n,
       newLimit,
+      writingAvailable: categoryAvailable(['writing', 'phrase']),
+      readingAvailable: categoryAvailable(['new']),
     },
   };
 }
@@ -1448,9 +2128,6 @@ function practiceCardView(row) {
     starred: Boolean(row.starred_at),
     recommendations: parseRecommendations(row.recommendations_json),
     acceptedAnswers: parseJsonArray(row.accepted_answers),
-    isExtension: Boolean(Number(row.is_extension) || 0),
-    extKind: row.ext_kind || '',
-    extParentKey: row.ext_parent_key || '',
     exampleSource: row.example_primary_source || '',
     exampleSourceStatus: row.example_primary_status || '',
     examplePaperId: row.example_primary_paper_id || '',
@@ -1485,11 +2162,14 @@ function getPracticeCard(cardId) {
 function listPracticeCards({ deckId = '' } = {}) {
   ensureSchema();
   const clauses = [
-    'COALESCE(legacy, 0) = 0', 'deleted_at IS NULL', 'COALESCE(is_extension, 0) = 0',
+    'COALESCE(legacy, 0) = 0', 'deleted_at IS NULL',
     'focus_en IS NOT NULL', "focus_en <> ''", "extraction_status = 'ready'",
   ];
   const params = [];
-  if (deckId) { clauses.push('deck_id = ?'); params.push(deckId); }
+  if (deckId) {
+    clauses.push('(deck_id = ? OR EXISTS (SELECT 1 FROM translation_card_decks l WHERE l.card_id = translation_cards.id AND l.deck_id = ?))');
+    params.push(deckId, deckId);
+  }
   const rows = getDb().prepare(`
     SELECT ${CARD_COLUMNS} FROM translation_cards
     WHERE ${clauses.join(' AND ')}
@@ -1505,9 +2185,9 @@ function listQuizPool({ cardId = '', deckId = '', limit = 300 } = {}) {
     WHERE id <> ? AND COALESCE(legacy, 0) = 0 AND deleted_at IS NULL
       AND focus_en IS NOT NULL AND focus_en <> '' AND extraction_status = 'ready'
       AND COALESCE(is_extension, 0) = 0
-    ORDER BY CASE WHEN deck_id = ? THEN 0 ELSE 1 END, id
+    ORDER BY CASE WHEN deck_id = ? OR EXISTS (SELECT 1 FROM translation_card_decks l WHERE l.card_id = translation_cards.id AND l.deck_id = ?) THEN 0 ELSE 1 END, id
     LIMIT ?
-  `).all(String(cardId || ''), String(deckId || ''), Math.min(Math.max(Number(limit) || 300, 1), 500));
+  `).all(String(cardId || ''), String(deckId || ''), String(deckId || ''), Math.min(Math.max(Number(limit) || 300, 1), 500));
   return rows.map(practiceCardView);
 }
 
@@ -1540,6 +2220,7 @@ function getStats() {
       SUM(CASE WHEN state <> 0 AND due_at <= ? THEN 1 ELSE 0 END) AS due_count,
       SUM(CASE WHEN state <> 0 THEN 1 ELSE 0 END) AS learned_count
     FROM translation_cards
+    WHERE COALESCE(deleted_at, '') = ''
   `).get(now);
   const today = db.prepare(`
     SELECT COUNT(*) AS reviewed,
@@ -1553,17 +2234,23 @@ function getStats() {
     JOIN translation_cards c ON c.id = w.card_id
     WHERE w.resolved_at IS NULL AND COALESCE(c.deleted_at, '') = ''
   `).get().n;
-  const starred = db.prepare('SELECT COUNT(*) AS n FROM translation_cards WHERE starred_at IS NOT NULL').get().n;
+  const starred = db.prepare("SELECT COUNT(*) AS n FROM translation_cards WHERE starred_at IS NOT NULL AND COALESCE(deleted_at, '') = ''").get().n;
+  const mastered = db.prepare("SELECT COUNT(*) AS n FROM translation_cards WHERE COALESCE(mastered_at, '') <> '' AND COALESCE(deleted_at, '') = ''").get().n;
   const sessions = db.prepare(`
     SELECT COUNT(*) AS n FROM card_sessions
     WHERE session_completed = 1 AND date(closed_at, 'localtime') = date('now', 'localtime')
   `).get();
-  const practice = db.prepare(`
-    SELECT COUNT(*) AS actions,
-      SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END) AS completed,
-      SUM(CASE WHEN is_skipped = 1 THEN 1 ELSE 0 END) AS skipped
-    FROM practice_records WHERE day = ?
-  `).get(new Date().toISOString().slice(0, 10));
+  // 练习记录表在不同功能线下结构不同（英语练习版含 is_completed/is_skipped/day，试卷版没有）；
+  // 老库结构不匹配时练习统计降级为 0，避免整个「学习看板」因单条统计报错而加载失败。
+  let practice = { actions: 0, completed: 0, skipped: 0 };
+  try {
+    practice = db.prepare(`
+      SELECT COUNT(*) AS actions,
+        SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END) AS completed,
+        SUM(CASE WHEN is_skipped = 1 THEN 1 ELSE 0 END) AS skipped
+      FROM practice_records WHERE day = ?
+    `).get(new Date().toISOString().slice(0, 10)) || practice;
+  } catch { /* 结构不匹配则保持 0 */ }
   return {
     total: cards.total || 0,
     newCount: cards.new_count || 0,
@@ -1579,6 +2266,7 @@ function getStats() {
     accuracy: today.reviewed ? Math.round((today.correct / today.reviewed) * 100) : null,
     wrongCount: wrong,
     starredCount: starred || 0,
+    masteredCount: mastered || 0,
     deckCount: db.prepare('SELECT COUNT(*) AS n FROM translation_decks').get().n,
   };
 }
@@ -1780,8 +2468,6 @@ function submitReview(input = {}) {
   const hintLevel = Math.min(3, Math.max(0, Number(input.hintLevel) || 0));
   const hintCount = Math.max(0, Number(input.hintCount) || 0);
   const durationMs = Math.max(0, Number(input.durationMs) || 0);
-  // 一次单词测试只记 1 次错误：同一轮里重复拼错或提示后再错，不再累加错词本次数
-  const countWrong = input.countWrong !== false;
   const expected = cleanText(input.expectedAnswer || '');
   const grade = expected
     ? gradePhraseWords(input.userAnswer || '', expected)
@@ -1797,6 +2483,8 @@ function submitReview(input = {}) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  // 同一轮小测里，只有首次真实写错才累加错词本次数；之后的补答（无论对错）不再累加。
+  const countWrong = input.countWrong !== false;
   const markWrongBook = (passed, answerCorrect = false) => {
     if (passed) {
       db.prepare('UPDATE translation_wrong_book SET resolved_at = ? WHERE card_id = ?').run(reviewedAt, cardId);
@@ -1812,7 +2500,7 @@ function submitReview(input = {}) {
       return;
     }
     if (!countWrong) {
-      // 同一轮测试里重复拼错：仍视为错词，但不重复累加错误次数。
+      // 本轮已记过一次真实错误：保留错题记录（未解决），但不重复累加错误次数。
       db.prepare(`
         INSERT INTO translation_wrong_book (card_id, wrong_count, last_wrong_at, resolved_at)
         VALUES (?, 0, ?, NULL)
@@ -2008,9 +2696,127 @@ function deleteCard({ cardId } = {}) {
   db.transaction(() => {
     db.prepare('UPDATE translation_cards SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, id);
     db.prepare('UPDATE paper_examples SET is_deleted = 1, updated_at = ? WHERE card_id = ?').run(now, id);
-    db.prepare('UPDATE paper_marks SET card_id = NULL WHERE card_id = ?').run(id);
+    // 删词即解除标记：把该卡在真题卷/写作里留下的标记一并软删除（阅读↔写作互不越界，只删本卡关联的）
+    try {
+      db.prepare('UPDATE paper_marks SET is_deleted = 1, card_id = NULL, updated_at = ? WHERE card_id = ?').run(now, id);
+    } catch {
+      db.prepare('UPDATE paper_marks SET card_id = NULL WHERE card_id = ?').run(id);
+    }
+    try {
+      db.prepare('UPDATE writing_marks SET is_deleted = 1, updated_at = ? WHERE card_id = ?').run(now, id);
+    } catch {
+      /* 旧库无 writing_marks 时忽略 */
+    }
   })();
   return { ok: true, cardId: id };
+}
+
+/** 右键删除词库：写作词汇 / 阅读词汇 / 积累本受保护不可删。
+ *  多对多下：只把卡片从本词库解除关联；仅当某词不再属于任何词库时才真正软删除该卡（连同例句/标记）。 */
+function deleteDeck({ deckId } = {}) {
+  ensureSchema();
+  const db = getDb();
+  const id = String(deckId || '');
+  const deck = db.prepare('SELECT id, name FROM translation_decks WHERE id = ?').get(id);
+  if (!deck) return { ok: false, code: 'E-DECK-404', message: '词库不存在' };
+  if (PROTECTED_DECK_NAMES.has(deck.name)) {
+    return { ok: false, code: 'E-DECK-403', message: `「${deck.name}」为固定词库，不可删除` };
+  }
+  const now = new Date().toISOString();
+  let removed = 0;   // 彻底删除（不再属于任何词库）的卡
+  let detached = 0;  // 仅从本词库移除、仍属其它词库的卡
+  db.transaction(() => {
+    const linked = db.prepare('SELECT DISTINCT card_id AS id FROM translation_card_decks WHERE deck_id = ?').all(id);
+    const ids = new Set(linked.map((row) => row.id));
+    // 兜底：deck_id 指向本库但尚未建链接的卡
+    for (const row of db.prepare('SELECT id FROM translation_cards WHERE deck_id = ?').all(id)) ids.add(row.id);
+    for (const cardId of ids) {
+      const other = db.prepare('SELECT COUNT(*) AS n FROM translation_card_decks WHERE card_id = ? AND deck_id <> ?').get(cardId, id).n;
+      if (other > 0) {
+        db.prepare('DELETE FROM translation_card_decks WHERE card_id = ? AND deck_id = ?').run(cardId, id);
+        // 若卡片归属（owner deck_id）就是本库，改指向它仍在的另一个词库
+        const owner = db.prepare('SELECT deck_id FROM translation_cards WHERE id = ?').get(cardId);
+        if (owner && owner.deck_id === id) {
+          const otherDeck = db.prepare('SELECT deck_id FROM translation_card_decks WHERE card_id = ? AND deck_id <> ? LIMIT 1').get(cardId, id);
+          if (otherDeck) db.prepare('UPDATE translation_cards SET deck_id = ?, updated_at = ? WHERE id = ?').run(otherDeck.deck_id, now, cardId);
+        }
+        detached += 1;
+      } else {
+        db.prepare('UPDATE translation_cards SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, cardId);
+        try { db.prepare('UPDATE paper_examples SET is_deleted = 1, updated_at = ? WHERE card_id = ?').run(now, cardId); } catch { /* ignore */ }
+        try { db.prepare('UPDATE paper_marks SET is_deleted = 1, card_id = NULL, updated_at = ? WHERE card_id = ?').run(now, cardId); } catch { /* ignore */ }
+        try { db.prepare('UPDATE writing_marks SET is_deleted = 1, updated_at = ? WHERE card_id = ?').run(now, cardId); } catch { /* ignore */ }
+        removed += 1;
+      }
+    }
+    db.prepare('DELETE FROM translation_card_decks WHERE deck_id = ?').run(id);
+    try { db.prepare('UPDATE paper_documents SET deck_id = NULL, updated_at = ? WHERE deck_id = ?').run(now, id); } catch { /* ignore */ }
+    db.prepare('DELETE FROM translation_decks WHERE id = ?').run(id);
+  })();
+  return { ok: true, deckId: id, name: deck.name, removed, detached };
+}
+
+/** 一键导入内置示例词库（新用户零准备试用）：混合单词/短语/例句，自动按同词共享并入既有卡。 */
+const SAMPLE_DECK_NAME = '示例词库';
+const SAMPLE_ENTRIES = [
+  { en: 'abandon', zh: '放弃；抛弃', example: 'They had to abandon the plan due to lack of funds.', exampleZh: '由于资金不足，他们不得不放弃这个计划。', recs: [{ en: 'give up', zh: '放弃' }, { en: 'desert', zh: '遗弃' }] },
+  { en: 'accomplish', zh: '完成；实现', example: 'She accomplished all her goals this year.', exampleZh: '她今年实现了所有目标。', recs: [{ en: 'achieve', zh: '达到' }, { en: 'fulfill', zh: '履行；实现' }] },
+  { en: 'beneficial', zh: '有益的；有利的', example: 'Regular exercise is beneficial to your health.', exampleZh: '规律锻炼对你的健康有益。', recs: [{ en: 'advantageous', zh: '有利的' }] },
+  { en: 'contribute to', zh: '有助于；促成', example: 'Hard work contributes to success.', exampleZh: '努力有助于成功。', recs: [{ en: 'lead to', zh: '导致' }, { en: 'result in', zh: '导致' }] },
+  { en: 'in terms of', zh: '就……而言', example: 'In terms of cost, this option is better.', exampleZh: '就成本而言，这个选择更好。', recs: [{ en: 'as for', zh: '至于' }] },
+  { en: 'take into account', zh: '考虑到；顾及', example: 'We must take into account the weather.', exampleZh: '我们必须考虑到天气。', recs: [{ en: 'consider', zh: '考虑' }] },
+  { en: 'inevitable', zh: '不可避免的', example: 'Change is inevitable in life.', exampleZh: '变化在生活中是不可避免的。', recs: [{ en: 'unavoidable', zh: '不可避免的' }] },
+  { en: 'substantial', zh: '大量的；实质的', example: 'They made a substantial profit last quarter.', exampleZh: '他们上季度获得了可观的利润。', recs: [{ en: 'considerable', zh: '相当大的' }] },
+];
+
+function importSampleDeck() {
+  ensureSchema();
+  const db = getDb();
+  const subject = '英语';
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const empty = createEmptyCard(now);
+  const existing = db.prepare('SELECT id FROM translation_decks WHERE name = ? AND subject = ? ORDER BY created_at DESC LIMIT 1').get(SAMPLE_DECK_NAME, subject);
+  const deckId = existing?.id || makeId('trdeck');
+  let inserted = 0;
+  let duplicate = 0;
+  db.transaction(() => {
+    if (!existing) {
+      db.prepare('INSERT INTO translation_decks (id, name, subject, source_file, created_at, updated_at) VALUES (?,?,?,?,?,?)')
+        .run(deckId, SAMPLE_DECK_NAME, subject, 'builtin:sample', nowIso, nowIso);
+    }
+    const findExisting = db.prepare(`SELECT id FROM translation_cards WHERE focus_key = ? AND COALESCE(deleted_at, '') = '' AND COALESCE(legacy, 0) = 0 LIMIT 1`);
+    const linkDeck = db.prepare(`INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at) VALUES (?, ?, 'import', 1, ?)`);
+    for (const entry of SAMPLE_ENTRIES) {
+      const focus = entry.en;
+      const focusKey = normalizeVariant(focus).toLowerCase();
+      const dup = findExisting.get(focusKey);
+      if (dup) { linkDeck.run(dup.id, deckId, nowIso); duplicate += 1; continue; }
+      const id = makeId('trcard');
+      const words = focus.split(/\s+/).filter(Boolean);
+      db.prepare(`INSERT INTO translation_cards (
+        id, deck_id, subject, source_no, prompt_zh, answer_en, tag, trigger_zh, pattern_en,
+        alternatives_en, pitfall, state, due_at, stability, difficulty, elapsed_days, scheduled_days,
+        reps, lapses, last_review_at, created_at, updated_at, primary_category, categories, origin,
+        recommendations_json, focus_en, focus_blocks, accepted_answers, hint_zh, hint_note, focus_key,
+        focus_type, card_kind, legacy, extraction_status, extract_version, ai_confidence, lemma, sense_key,
+        headword, source_type, source_ref, tag_list
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'ready','sample-v1',1,?, 'default',?, 'builtin',?, ?)`)
+        .run(
+          id, deckId, subject, null, entry.exampleZh || '', entry.example, '示例', null, focus,
+          (entry.recs || []).map((r) => r.en).join(' / '), null, empty.state, empty.due.toISOString(),
+          empty.stability, empty.difficulty, empty.elapsed_days, empty.scheduled_days, empty.reps, empty.lapses, null,
+          nowIso, nowIso, words.length > 1 ? 'phrase' : 'new', JSON.stringify([words.length > 1 ? 'phrase' : 'new']), 'import',
+          entry.recs && entry.recs.length ? JSON.stringify(entry.recs) : null,
+          focus, JSON.stringify([focus]), '[]', entry.zh, entry.exampleZh || null, focusKey,
+          words.length > 1 ? 'phrase' : 'word', words.length > 1 ? 'phrase' : 'word',
+          normalizeVariant(focus).slice(0, 120), focus, 'builtin:sample', JSON.stringify(['示例']),
+        );
+      inserted += 1;
+    }
+    db.prepare('UPDATE translation_decks SET updated_at = ? WHERE id = ?').run(nowIso, deckId);
+  })();
+  return { success: true, inserted, duplicate, deck: { id: deckId, name: SAMPLE_DECK_NAME, subject } };
 }
 
 /** 新建英语词库（已存在则复用）。 */
@@ -2027,7 +2833,8 @@ function createDeck({ name, subject = '英语' } = {}) {
   return { id, name: clean, existed: false };
 }
 
-/** 批量把卡片移动到指定词库。 */
+/** 批量把卡片「移动到」指定词库：多对多下=把主归属改到目标库（其它库的收录保留）。
+ *  若希望「多库同时收录」可另行补充链接；此处保持与旧语义一致（移动=换主库）。 */
 function moveCardsToDeck({ cardIds, deckId } = {}) {
   ensureSchema();
   const db = getDb();
@@ -2037,9 +2844,61 @@ function moveCardsToDeck({ cardIds, deckId } = {}) {
   if (!target) throw new Error('目标词库不存在');
   const now = new Date().toISOString();
   const stmt = db.prepare('UPDATE translation_cards SET deck_id = ?, updated_at = ? WHERE id = ?');
+  const link = db.prepare(`INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at) VALUES (?, ?, 'owner', 0, ?)`);
   let moved = 0;
-  db.transaction(() => { for (const cardId of ids) moved += stmt.run(String(deckId), now, String(cardId)).changes; })();
+  db.transaction(() => {
+    for (const cardId of ids) {
+      moved += stmt.run(String(deckId), now, String(cardId)).changes;
+      link.run(String(cardId), String(deckId), now);
+    }
+  })();
   return { moved };
+}
+
+/** 把一批卡片**追加收录**到某个词库（不动主归属，多库共享同一张卡）。 */
+function addCardsToDeck({ cardIds, deckId } = {}) {
+  ensureSchema();
+  const db = getDb();
+  const ids = Array.isArray(cardIds) ? cardIds.filter(Boolean) : [];
+  if (!ids.length || !deckId) return { linked: 0 };
+  const target = db.prepare('SELECT id FROM translation_decks WHERE id = ?').get(String(deckId));
+  if (!target) throw new Error('目标词库不存在');
+  const now = new Date().toISOString();
+  const link = db.prepare(`INSERT OR IGNORE INTO translation_card_decks (card_id, deck_id, source, priority, created_at) VALUES (?, ?, 'import', 1, ?)`);
+  let linked = 0;
+  db.transaction(() => {
+    for (const cardId of ids) {
+      const exists = db.prepare('SELECT 1 FROM translation_card_decks WHERE card_id = ? AND deck_id = ?').get(String(cardId), String(deckId));
+      if (!exists) { link.run(String(cardId), String(deckId), now); linked += 1; }
+    }
+  })();
+  return { linked };
+}
+
+/** 获取卡片所属的全部词库（供「观看单词」显示归属，及各库筛选）。 */
+function cardDecks({ cardId } = {}) {
+  ensureSchema();
+  const db = getDb();
+  const id = String(cardId || '');
+  if (!id) return { decks: [] };
+  const rows = db.prepare(`
+    SELECT d.id, d.name, l.source FROM translation_card_decks l
+    JOIN translation_decks d ON d.id = l.deck_id
+    WHERE l.card_id = ? ORDER BY CASE l.source WHEN 'owner' THEN 0 ELSE 1 END, d.name
+  `).all(id);
+  return { decks: rows };
+}
+
+/** 重置某张卡的累计错误次数（清零但保留在错词本）。 */
+function resetWrongCount({ cardId } = {}) {
+  ensureSchema();
+  const db = getDb();
+  const id = String(cardId || '');
+  if (!id) return { ok: false, code: 'E-CARD-400', message: '缺少卡片 id' };
+  const row = db.prepare('SELECT card_id FROM translation_wrong_book WHERE card_id = ?').get(id);
+  if (!row) return { ok: false, code: 'E-CARD-404', message: '该卡不在错词本中' };
+  db.prepare('UPDATE translation_wrong_book SET wrong_count = 0, last_wrong_at = ? WHERE card_id = ?').run(new Date().toISOString(), id);
+  return { ok: true, cardId: id, wrongCount: 0 };
 }
 
 function getWrongBook() {
@@ -2053,15 +2912,6 @@ function getWrongBook() {
   `).all().map(decorateCard);
 }
 
-/** 清零单个错词的累计错误次数；卡片仍留在错词本，排序按新的次数自然回落。 */
-function resetWrongCount({ cardId = '' } = {}) {
-  ensureSchema();
-  const id = String(cardId || '').trim();
-  if (!id) return { ok: false, code: 'E-CARD-400', message: '缺少卡片 id' };
-  const result = getDb().prepare('UPDATE translation_wrong_book SET wrong_count = 0 WHERE card_id = ?').run(id);
-  return { ok: true, cardId: id, changed: result.changes, wrongCount: 0 };
-}
-
 function resetSubject(subject) {
   ensureSchema();
   const db = getDb();
@@ -2073,12 +2923,146 @@ function resetSubject(subject) {
   const placeholders = ids.map(() => '?').join(',');
   let removed = 0;
   db.transaction(() => {
-    db.prepare(`DELETE FROM translation_reviews WHERE card_id IN (SELECT id FROM translation_cards WHERE deck_id IN (${placeholders}))`).run(...ids);
-    db.prepare(`DELETE FROM translation_wrong_book WHERE card_id IN (SELECT id FROM translation_cards WHERE deck_id IN (${placeholders}))`).run(...ids);
-    removed = db.prepare(`DELETE FROM translation_cards WHERE deck_id IN (${placeholders})`).run(...ids).changes;
+    const cardIds = db.prepare(`SELECT DISTINCT card_id AS id FROM translation_card_decks WHERE deck_id IN (${placeholders})`).all(...ids).map((r) => r.id);
+    for (const cid of cardIds) {
+      const other = db.prepare(`SELECT COUNT(*) AS n FROM translation_card_decks WHERE card_id = ? AND deck_id NOT IN (${placeholders})`).get(cid, ...ids).n;
+      if (other > 0) continue; // 仍属其它科目词库，保留
+      db.prepare('DELETE FROM translation_reviews WHERE card_id = ?').run(cid);
+      db.prepare('DELETE FROM translation_wrong_book WHERE card_id = ?').run(cid);
+      try { db.prepare('DELETE FROM paper_examples WHERE card_id = ?').run(cid); } catch { /* ignore */ }
+      removed += db.prepare('DELETE FROM translation_cards WHERE id = ?').run(cid).changes;
+    }
+    db.prepare(`DELETE FROM translation_card_decks WHERE deck_id IN (${placeholders})`).run(...ids);
     db.prepare(`DELETE FROM translation_decks WHERE id IN (${placeholders})`).run(...ids);
   })();
   return { success: true, removed };
+}
+
+/**
+ * 学习看板聚合：近 N 天的复习、评级、掌握度、间隔正确率与打卡情况一次算好喂给前端。
+ * 前端 StudyStats（TranslationReview.jsx）依赖该结构；此前缺少该实现导致「学习看板」整体报错。
+ */
+function getStudyOverview({ days = 14 } = {}) {
+  ensureSchema();
+  const db = getDb();
+  const span = Math.max(1, Math.min(90, Number(days) || 14));
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const dayStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = new Date();
+  const dayList = [];
+  for (let i = span - 1; i >= 0; i -= 1) {
+    dayList.push(dayStr(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)));
+  }
+  const startDay = dayList[0];
+
+  // 每日复习：次数 + 答对次数
+  const reviewRows = db.prepare(`
+    SELECT date(reviewed_at, 'localtime') AS day,
+      COUNT(*) AS reviewed,
+      SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END) AS correct
+    FROM translation_reviews
+    WHERE date(reviewed_at, 'localtime') >= ?
+    GROUP BY day
+  `).all(startDay);
+  const reviewMap = new Map(reviewRows.map((row) => [row.day, row]));
+
+  // 每日错词：新增（用 last_wrong_at 近似进本时间）/ 解决
+  const wrongNewMap = new Map(db.prepare(`
+    SELECT date(last_wrong_at, 'localtime') AS day, COUNT(*) AS n
+    FROM translation_wrong_book
+    WHERE last_wrong_at IS NOT NULL AND date(last_wrong_at, 'localtime') >= ?
+    GROUP BY day
+  `).all(startDay).map((row) => [row.day, row.n]));
+  const wrongResolvedMap = new Map(db.prepare(`
+    SELECT date(resolved_at, 'localtime') AS day, COUNT(*) AS n
+    FROM translation_wrong_book
+    WHERE resolved_at IS NOT NULL AND date(resolved_at, 'localtime') >= ?
+    GROUP BY day
+  `).all(startDay).map((row) => [row.day, row.n]));
+
+  const daily = dayList.map((day) => {
+    const r = reviewMap.get(day);
+    return {
+      day,
+      reviewed: Number(r?.reviewed) || 0,
+      correct: Number(r?.correct) || 0,
+      wrongNew: wrongNewMap.get(day) || 0,
+      wrongResolved: wrongResolvedMap.get(day) || 0,
+    };
+  });
+
+  const totalReviewed = daily.reduce((sum, item) => sum + item.reviewed, 0);
+  const totalCorrect = daily.reduce((sum, item) => sum + item.correct, 0);
+  const totals = {
+    reviewed: totalReviewed,
+    accuracy: totalReviewed ? Math.round((totalCorrect / totalReviewed) * 100) : null,
+  };
+  const activeDays = daily.filter((item) => item.reviewed > 0).length;
+  let longestStreak = 0;
+  let run = 0;
+  for (const item of daily) {
+    if (item.reviewed > 0) { run += 1; longestStreak = Math.max(longestStreak, run); } else run = 0;
+  }
+
+  // 掌握度分布（FSRS state 0..3：新卡 / 学习中 / 复习中 / 重学）
+  const stateMap = new Map(db.prepare(`
+    SELECT state, COUNT(*) AS count FROM translation_cards
+    WHERE COALESCE(deleted_at, '') = '' GROUP BY state
+  `).all().map((row) => [Number(row.state) || 0, row.count]));
+  const states = [0, 1, 2, 3].map((state) => ({ state, count: Number(stateMap.get(state)) || 0 }));
+
+  // 评级分布（近 N 天，rating 1..4）
+  const ratingMap = new Map(db.prepare(`
+    SELECT rating, COUNT(*) AS count FROM translation_reviews
+    WHERE date(reviewed_at, 'localtime') >= ? GROUP BY rating
+  `).all(startDay).map((row) => [Number(row.rating), row.count]));
+  const ratings = [1, 2, 3, 4].map((rating) => ({ rating, count: Number(ratingMap.get(rating)) || 0 }));
+
+  // 间隔 × 正确率：用「本次 next_due - reviewed_at」估算本次排程间隔，再分桶统计正确率
+  const buckets = [
+    { key: 'd0_1', label: '≤1 天', min: 0, max: 1 },
+    { key: 'd2_3', label: '2–3 天', min: 2, max: 3 },
+    { key: 'd4_7', label: '4–7 天', min: 4, max: 7 },
+    { key: 'd8_14', label: '8–14 天', min: 8, max: 14 },
+    { key: 'd15_30', label: '15–30 天', min: 15, max: 30 },
+    { key: 'd30p', label: '30 天以上', min: 31, max: Infinity },
+  ].map((bucket) => ({ ...bucket, total: 0, correctCount: 0 }));
+  const reviewIntervals = db.prepare(`
+    SELECT reviewed_at, next_due_at, correct FROM translation_reviews
+    WHERE date(reviewed_at, 'localtime') >= ?
+  `).all(startDay);
+  for (const row of reviewIntervals) {
+    const from = Date.parse(row.reviewed_at);
+    const to = Date.parse(row.next_due_at);
+    if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
+    const daysDiff = Math.max(0, Math.round((to - from) / 86400000));
+    const bucket = buckets.find((item) => daysDiff >= item.min && daysDiff <= item.max);
+    if (!bucket) continue;
+    bucket.total += 1;
+    if (row.correct) bucket.correctCount += 1;
+  }
+  const intervals = buckets.map((bucket) => ({
+    key: bucket.key,
+    label: bucket.label,
+    total: bucket.total,
+    accuracy: bucket.total ? Math.round((bucket.correctCount / bucket.total) * 100) : null,
+  }));
+
+  // 连续打卡：从今天（今天没复习就从昨天）往回数连续有复习的天数
+  const daySet = new Set(db.prepare(`
+    SELECT DISTINCT date(reviewed_at, 'localtime') AS day FROM translation_reviews
+    ORDER BY day DESC LIMIT 400
+  `).all().map((row) => row.day));
+  let streak = 0;
+  const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (!daySet.has(dayStr(cursor))) cursor.setDate(cursor.getDate() - 1);
+  while (daySet.has(dayStr(cursor))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  return { days: span, daily, totals, states, ratings, intervals, streak, longestStreak, activeDays };
 }
 
 module.exports = {
@@ -2094,7 +3078,14 @@ module.exports = {
   updateCard,
   deleteCard,
   createDeck,
+  deleteDeck,
+  importSampleDeck,
+  appendCardTag,
+  ensureSystemDecks,
   moveCardsToDeck,
+  addCardsToDeck,
+  cardDecks,
+  resetWrongCount,
   deriveDisplayForm,
   backfillDisplayForms,
   listDecks,
@@ -2103,13 +3094,13 @@ module.exports = {
   listCardsPage,
   getQueue,
   getStats,
+  getStudyOverview,
   getCategoryStats,
   aiStatus,
   aiEnrichBatch,
   listCandidates,
   confirmCandidates,
   rebuildLibrary,
-  purgeLegacyCards,
   getPracticeCard,
   listPracticeCards,
   listQuizPool,
@@ -2119,10 +3110,10 @@ module.exports = {
   classifyCard,
   setCardCategory,
   setCardStar,
+  setCardMastered,
   reclassifyCards,
   gradeAnswer,
   submitReview,
   getWrongBook,
-  resetWrongCount,
   resetSubject,
 };

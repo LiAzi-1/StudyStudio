@@ -5,14 +5,18 @@ import AIMessageContent from '../components/AIMessageContent.jsx';
 import AIChatImportDialog from '../components/AIChatImportDialog.jsx';
 import PhoneUploadDialog from '../components/PhoneUploadDialog.jsx';
 import CitationSheet from '../components/CitationSources.jsx';
-import LuoCat from '../components/LuoCat.jsx';
+import Sticker from '../components/Sticker.jsx';
 import { describeAction, applyAIAction, buildActionPlan } from '../utils/aiActions.js';
 import { ActionPlanView, ActionDiffView } from './AIActionPlan.jsx';
 import {
   MAX_ASSISTANT_IMAGES,
+  MAX_ASSISTANT_FILES,
   readFileAsBase64,
-  extractClipboardImages,
-  extractDroppedImages,
+  readFileAsText,
+  isImageFile,
+  isTextFile,
+  extractClipboardFiles,
+  extractDroppedFiles,
 } from '../utils/imageInput.js';
 
 const ACTIVE_SESSION_KEY = 'openexam_ai_active_session';
@@ -50,6 +54,18 @@ const normalizeRow = (row) => ({
 });
 
 const stripCitations = (text) => String(text || '').replace(/\[\[C\d+\]\]/g, '');
+
+// 「解题优先打开工作台」：判断这条消息是不是在求解 / 讲题。
+// 命中求解意图且存在当前题目时，直接打开 AI 工作台，不再让模型在对话里长篇文字作答。
+// 先排除总结知识点、记错题、调计划这类非解题诉求，避免把其它入口也劫持到工作台。
+const SOLVE_INTENT_RE = /(讲|讲解|解答|求解|怎么(?:解|算|做|求|想)|如何(?:解|算|做|求)|怎么做|思路|步骤|一步一步|过程|推导|证明|分析|计算|化简|求(?:一下|解|值|出)|答案|对不对|为什么|帮我(?:解|算|做|看|分析)|做一下|解一下|算一下|画|绘|作图|相量|轨迹|励磁|功角|功率因数|电枢|电动势|定性)/;
+const NON_SOLVE_INTENT_RE = /(总结|笔记|错题本|错题|错因|收进|归入|归档|调整|安排|计划|进度|学习任务|日程|待办|复习计划|提醒)/;
+const isSolveIntent = (text) => {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (NON_SOLVE_INTENT_RE.test(s)) return false;
+  return SOLVE_INTENT_RE.test(s);
+};
 
 const CARD = {
   border: '1px solid var(--line)',
@@ -104,6 +120,7 @@ function Icon({ name, size = 14 }) {
     target: <><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></>,
     calendar: <><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M8 3v4M16 3v4M3.5 10h17" /></>,
     check: <path d="M5 12.5l4.5 4.5L19 7" />,
+    file: <><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h6" /></>,
   };
   return <svg {...props}>{paths[name] || null}</svg>;
 }
@@ -137,6 +154,8 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     try { return sessionStorage.getItem(DRAFT_KEY) || ''; } catch { return ''; }
   });
   const [images, setImages] = useState([]);
+  // 文本型文件附件（txt/md/代码/csv/json…）：内容会拼进提问送给模型，名称随消息持久化用于展示
+  const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [streamText, setStreamText] = useState('');
   const [subjectId, setSubjectId] = useState(incomingSubjectId || '');
@@ -158,6 +177,8 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
   // 当前科目可用的学科分析插件（按科目匹配 + 已启用）；为空时完全不出现入口
   const [analysisPlugins, setAnalysisPlugins] = useState([]);
   const [loadWarning, setLoadWarning] = useState('');
+  // 本轮生成刚产出的「打开工作台」请求：done 时立刻置入，由下方 effect 消费并自动进入工作台
+  const [autoOpenReq, setAutoOpenReq] = useState(null);
   const [slowResponse, setSlowResponse] = useState(false);
   // 抽屉 / 模型胶囊 / 消息更多菜单 / 失败重试 / 拖拽高亮（纯界面状态，不落库）
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -172,6 +193,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
   const streamTextRef = useRef('');
   const listRef = useRef(null);
   const fileRef = useRef(null);
+  const textFileRef = useRef(null);
   const inputRef = useRef(null);
   const searchRef = useRef(null);
   // 「问 AI」带入问题后聚焦输入框，让用户直接按 Enter 发送
@@ -568,6 +590,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       action: payload.action || null,
       actionStatus: payload.action ? 'pending' : '',
       actionResult: '',
+      actionHint: payload.actionError || '',
       model: payload.model || '',
       role: payload.role || '',
     };
@@ -577,6 +600,12 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       content: (pending?.prefix || '') + text,
       meta,
     });
+    // 「解题优先打开工作台」：本轮回答要求打开分析插件时，立即触发自动进入 AI 工作台。
+    // 直接在这里置入请求、由下方 effect 消费，不依赖消息列表变化时机，避免漏触发/历史误触发。
+    // 仅当用户仍停留在本会话时才自动跳转，避免生成期间切走后被强行拉进工作台。
+    if (meta.action?.type === 'run_analysis_plugin' && activeIdRef.current === sessionId) {
+      setAutoOpenReq({ replyTo: pending?.replyTo || '', sessionId });
+    }
     // 新一轮回答落库后回到最新版本，避免用户停留在旧版上以为没生成
     if (pending?.replyTo) {
       setVersionPick((prev) => {
@@ -790,15 +819,76 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     toast({ message: `已收到手机发来的 ${list.length} 张图片`, tone: 'success' });
   }, [toast]);
 
+  // 文本型文件：读取内容并入输入区，与图片分开限流
+  const addTextFiles = useCallback(async (incomingFiles) => {
+    const incoming = Array.from(incomingFiles || []).slice(0, MAX_ASSISTANT_FILES);
+    const next = [];
+    for (const file of incoming) {
+      try {
+        const { name, content, size } = await readFileAsText(file);
+        next.push({ id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name, content, size });
+      } catch (error) {
+        toast({ title: '文件读取失败', message: `${file?.name || '文件'}：${error?.message || error}`, tone: 'warning' });
+      }
+    }
+    if (!next.length) return;
+    setFiles((prev) => {
+      const merged = [...prev, ...next].slice(0, MAX_ASSISTANT_FILES);
+      if (prev.length + next.length > MAX_ASSISTANT_FILES) {
+        toast({ message: `一次最多 ${MAX_ASSISTANT_FILES} 个文件`, tone: 'info' });
+      }
+      return merged;
+    });
+  }, [toast]);
+
+  // 统一入口：拖拽 / 粘贴 / 选择文件都走这里，按类型分流到图片或文本文件
+  const handleIncomingFiles = useCallback(async (incomingFiles) => {
+    const list = Array.from(incomingFiles || []);
+    if (!list.length) return;
+    const imageFiles = list.filter((file) => isImageFile(file));
+    const textFiles = list.filter((file) => isTextFile(file));
+    if (imageFiles.length) await addImages(imageFiles);
+    if (textFiles.length) await addTextFiles(textFiles);
+    if (!imageFiles.length && !textFiles.length) {
+      toast({ message: '暂不支持这种文件，可发图片或 txt/md/csv/json 等文本文件', tone: 'info' });
+    }
+  }, [addImages, addTextFiles, toast]);
+
   const send = useCallback(async (override) => {
     if (loadingRef.current) return;
     const text = String(override ?? input).trim();
     const attached = images;
-    if (!text && !attached.length) return;
+    const attachedFiles = files;
+    if (!text && !attached.length && !attachedFiles.length) return;
     if (!isAssistantConfigured()) {
       toast({ title: '还没配置 AI 模型', message: '请到「设置 → AI 模型」给「老师」或「识图」角色配置模型。', tone: 'warning' });
       return;
     }
+
+    // 解题优先打开工作台：有当前题目且本轮是求解 / 讲题意图时，直接打开统一 AI 工作台自动判题，
+    // 不再让模型在对话里长篇文字作答。只有「明确查到该科目没有任何分析插件」时才退回文字作答；
+    // 插件列表未加载 / 查询失败都按「有插件」处理，避免把「没查到」误判成「没有」而错退文字长答。
+    const solveIntent = Boolean(pinnedContext) && isSolveIntent(text) && Boolean(onOpenAnalysis);
+    let knownNoPlugin = false;
+    if (solveIntent && !analysisPlugins.length) {
+      try {
+        const sid = sessions.find((item) => item.id === activeIdRef.current)?.subject_id || subjectId || pinnedContext?.subjectId || '';
+        if (sid && window.openexam?.plugins?.forSubject) {
+          const res = await window.openexam.plugins.forSubject(sid);
+          if (res?.success) {
+            const list = res.plugins || [];
+            const workbench = list.filter((plugin) => {
+              const modes = Array.isArray(plugin.entry?.modes)
+                ? plugin.entry.modes
+                : [plugin.kind === 'practice' ? 'tab' : 'workbench'];
+              return modes.includes('workbench');
+            });
+            knownNoPlugin = workbench.length === 0;
+          }
+        }
+      } catch { /* 查询失败不阻断：默认按有插件处理，优先打开工作台 */ }
+    }
+    const preferWorkbench = solveIntent && !knownNoPlugin;
 
     let sessionId = '';
     try {
@@ -808,6 +898,9 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       return;
     }
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    // 文本文件内容拼进给模型的提问文本；用户气泡只展示原文 + 文件名 chip
+    const fileBlocks = attachedFiles.map((file) => `【附件：${file.name}】\n${file.content}`);
+    const modelText = [text, ...fileBlocks].filter(Boolean).join('\n\n');
     let storedImages = [];
     if (attached.length) {
       try {
@@ -829,7 +922,10 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
         sessionId,
         role: 'user',
         content: text,
-        meta: { images: storedImages },
+        meta: {
+          images: storedImages,
+          files: attachedFiles.map((file) => ({ name: file.name, size: file.size, content: file.content })),
+        },
       });
       setMessages((prev) => [...prev, normalizeRow(saved)]);
     } catch (error) {
@@ -851,16 +947,38 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
       }
     }
 
-    const history = [...buildHistory(null), { role: 'user', content: text }];
+    // 解题优先：直接带「当前题目 + 本轮文字 / 图片」打开 AI 工作台，跳过文字长答。
+    // 这样无论模型是否愿意输出动作，求解意图都能稳定落到工作台。
+    if (preferWorkbench) {
+      const resolved = await resolveContextImages(attached);
+      setInput('');
+      setImages([]);
+      setFiles([]);
+      try {
+        await openAnalysisWithSession('', {
+          text: [String(pinnedContext?.content || ''), text, ...fileBlocks].filter(Boolean).join('\n\n'),
+          images: resolved,
+          sessionId,
+          subjectId: sessions.find((item) => item.id === sessionId)?.subject_id || subjectId || pinnedContext?.subjectId || '',
+        });
+      } catch (error) {
+        toast({ title: '打开 AI 工作台失败', message: error?.message || String(error), tone: 'danger' });
+      }
+      return;
+    }
+
+    const history = [...buildHistory(null), { role: 'user', content: modelText }];
     setInput('');
     setImages([]);
+    setFiles([]);
     const started = await startGeneration({ history, replyTo: messageId, sessionId, sendImages: attached });
     if (started === false) {
-      // 生成没起来：恢复草稿与图片，用户不用重新输入
+      // 生成没起来：恢复草稿、图片与文件，用户不用重新输入
       setInput(text);
       setImages(attached);
+      setFiles(attachedFiles);
     }
-  }, [buildHistory, ensureSession, images, input, pinnedContext, startGeneration, toast]);
+  }, [analysisPlugins, buildHistory, ensureSession, files, images, input, onOpenAnalysis, openAnalysisWithSession, pinnedContext, resolveContextImages, sessions, startGeneration, subjectId, toast]);
 
   /** 重新生成：用这条用户消息之前的上下文再来一次，结果作为新版本追加 */
   const regenerate = useCallback(async (userMessage) => {
@@ -876,6 +994,12 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
     if (!sessionId) return;
     const history = buildHistory(userMessage.id);
     if (!history.length) return;
+    // 把该条提问附带的文本文件内容补回最后一条 user，重新生成时模型仍能看到文件
+    const fileBlocks = (userMessage.meta?.files || []).map((file) => `【附件：${file.name}】\n${file.content || ''}`);
+    if (fileBlocks.length) {
+      const lastUser = [...history].reverse().find((item) => item.role === 'user');
+      if (lastUser) lastUser.content = [lastUser.content, ...fileBlocks].filter(Boolean).join('\n\n');
+    }
     await startGeneration({ history, replyTo: userMessage.id, sessionId });
   }, [buildHistory, startGeneration, toast]);
 
@@ -1134,6 +1258,33 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
         .finally(() => { planBuildingRef.current.delete(message.id); });
     }
   }, [messages, actionCtx, patchMessage]);
+
+  // 「解题优先打开工作台」：本轮生成一旦产出 run_analysis_plugin 动作，就立刻带「当前题目 + 本轮提问 / 图片」
+  // 打开 AI 工作台，无需用户在动作卡片里手动点「进入 AI 工作台」。
+  // 触发点在 done 时置入 autoOpenReq（见 handleEvent），这里只消费一次；不依赖消息列表变化时机，
+  // 因此既不会漏掉刚生成的回答，也不会在打开历史会话时误弹。
+  useEffect(() => {
+    if (!autoOpenReq || !onOpenAnalysis) return;
+    const req = autoOpenReq;
+    setAutoOpenReq(null);
+    const list = Array.isArray(messages) ? messages : [];
+    const user = req.replyTo
+      ? list.find((item) => item.id === req.replyTo)
+      : [...list].reverse().find((item) => item.role === 'user');
+    (async () => {
+      try {
+        const resolved = await resolveContextImages(user?.meta?.images);
+        await openAnalysisWithSession('', {
+          text: [String(pinnedContext?.content || ''), String(user?.content || '')].filter(Boolean).join('\n\n'),
+          images: resolved,
+          sessionId: req.sessionId || activeIdRef.current || activeId,
+          subjectId: sessions.find((item) => item.id === (req.sessionId || activeIdRef.current || activeId))?.subject_id || subjectId || pinnedContext?.subjectId || '',
+        });
+      } catch (error) {
+        toast({ title: '打开 AI 工作台失败', message: error?.message || String(error), tone: 'danger' });
+      }
+    })();
+  }, [autoOpenReq, messages, onOpenAnalysis, resolveContextImages, openAnalysisWithSession, pinnedContext, activeId, sessions, subjectId, toast]);
 
   const choosePlan = useCallback(async (message, plan, value) => {
     if (!plan || !value) return;
@@ -1566,6 +1717,24 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                             ))}
                           </div>
                         ) : null}
+                        {(user.meta?.files || []).length ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                            {user.meta.files.map((file, index) => (
+                              <span
+                                key={`${file.name}-${index}`}
+                                title={file.name}
+                                style={{
+                                  display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 8px',
+                                  border: '1px solid var(--line)', borderRadius: 6, background: 'var(--surface-soft)',
+                                  fontSize: 12, maxWidth: '100%',
+                                }}
+                              >
+                                <Icon name="file" size={12} />
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.name}</span>
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
                         <div style={{ whiteSpace: 'pre-wrap' }}>{user.content}</div>
                       </div>
                     )}
@@ -1669,7 +1838,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                       // 学科分析插件：不是写库动作，给一个直接进入工作台的入口
                       if (action.type === 'run_analysis_plugin') {
                         const plugin = analysisPlugins.find((item) => item.id === action.pluginId);
-                        const targetName = plugin?.name || (action.pluginId ? action.pluginId : '自动判题');
+                        const targetName = plugin?.name || '自动判题';
                         return (
                           <div className="ai-action-card">
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1688,7 +1857,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                                   if (!resolved.length) {
                                     toast({ title: '没有可用的题目图片', message: '这道题没有自带插图；请在下方手动添加图片后重新识别。', tone: 'warning' });
                                   }
-                                  await openAnalysisWithSession(action.pluginId || '', {
+                                  await openAnalysisWithSession((analysisPlugins.some((p) => p.id === action.pluginId) ? action.pluginId : ''), {
                                     text: [String(pinnedContext?.content || ''), String(user?.content || '')]
                                       .filter(Boolean)
                                       .join('\n\n'),
@@ -1750,6 +1919,14 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                         </div>
                       );
                     })() : null}
+                    {!reply.meta?.action && reply.meta?.actionHint ? (
+                      <div className="ai-action-card" style={{ background: 'var(--surface-soft)' }}>
+                        <div style={{ fontSize: 12, fontWeight: 700 }}>提示</div>
+                        <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+                          {reply.meta.actionHint}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </React.Fragment>
@@ -1803,7 +1980,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
           ) : null}
           {loading && !streamText ? (
             <div className="ai-typing">
-              <LuoCat size={18} className="luo-cat-bob" />
+              <Sticker variant="cheer" size={46} className="luo-cat-bob" />
               <span className="ai-typing-dots"><i /><i /><i /></span>
               {slowResponse ? '仍在等待模型响应，可点击停止后重试…' : '正在思考…'}
             </div>
@@ -1825,7 +2002,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
           onDrop={async (event) => {
             event.preventDefault();
             setDragging(false);
-            await addImages(extractDroppedImages(event));
+            await handleIncomingFiles(extractDroppedFiles(event));
           }}
         >
           <div className="ai-composer-inner">
@@ -1850,7 +2027,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                   if (!prevUser) prevUser = [...messages].reverse().find((m) => m.role === 'user') || null;
                   const seedText = [String(pinnedContext?.content || ''), String(prevUser?.content || '')].filter(Boolean).join('\n\n');
                   const resolved = await resolveContextImages(prevUser?.meta?.images || []);
-                  await openAnalysisWithSession(action?.pluginId || '', {
+                  await openAnalysisWithSession((analysisPlugins.some((p) => p.id === action?.pluginId) ? action.pluginId : ''), {
                     text: seedText,
                     images: resolved,
                     sessionId: activeIdRef.current || activeId,
@@ -1860,7 +2037,7 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
               >AI 分析本题</button>
             </div>
           ) : null}
-          {images.length ? (
+          {(images.length || files.length) ? (
             <div className="ai-attach-row">
               {images.map((image, index) => (
                 <div key={`${index}-${image.dataUrl.slice(-12)}`} className="ai-thumb">
@@ -1869,6 +2046,27 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                     type="button"
                     onClick={() => setImages((prev) => prev.filter((_, i) => i !== index))}
                     title="移除这张图片"
+                  >×</button>
+                </div>
+              ))}
+              {files.map((file) => (
+                <div
+                  key={file.id}
+                  title={file.name}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px',
+                    border: '1px solid var(--line)', borderRadius: 8, background: 'var(--surface-soft)',
+                    fontSize: 12, maxWidth: 220,
+                  }}
+                >
+                  <Icon name="file" size={13} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.name}</span>
+                  <span style={{ color: 'var(--muted)', fontSize: 11, flexShrink: 0 }}>{(file.size / 1024).toFixed(1)}KB</span>
+                  <button
+                    type="button"
+                    onClick={() => setFiles((prev) => prev.filter((item) => item.id !== file.id))}
+                    title="移除这个文件"
+                    style={{ border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', fontSize: 14, lineHeight: 1, flexShrink: 0 }}
                   >×</button>
                 </div>
               ))}
@@ -1881,10 +2079,10 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
                 onPaste={async (event) => {
-                  const files = extractClipboardImages(event);
-                  if (files.length) {
+                  const clipboardFiles = extractClipboardFiles(event);
+                  if (clipboardFiles.length) {
                     event.preventDefault();
-                    await addImages(files);
+                    await handleIncomingFiles(clipboardFiles);
                   }
                 }}
                 onKeyDown={(event) => {
@@ -1905,13 +2103,27 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                 multiple
                 style={{ display: 'none' }}
                 onChange={async (event) => {
-                  await addImages(event.target.files);
+                  await handleIncomingFiles(event.target.files);
+                  event.target.value = '';
+                }}
+              />
+              <input
+                ref={textFileRef}
+                type="file"
+                accept="text/*,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.log,.yml,.yaml,.xml,.html,.htm,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.go,.rs,.sql,.tex,.ini,.conf,.toml"
+                multiple
+                style={{ display: 'none' }}
+                onChange={async (event) => {
+                  await handleIncomingFiles(event.target.files);
                   event.target.value = '';
                 }}
               />
               <div className="ai-toolbar">
                 <button type="button" className="ai-tool-btn" onClick={() => fileRef.current?.click()} title="上传图片">
                   <Icon name="image" size={13} /> 图片
+                </button>
+                <button type="button" className="ai-tool-btn" onClick={() => textFileRef.current?.click()} title="上传文本文件（txt / md / csv / json / 代码等）">
+                  <Icon name="file" size={13} /> 文件
                 </button>
                 <button type="button" className="ai-tool-btn" onClick={() => setPhoneOpen(true)} title="手机扫码传图（同一局域网）">
                   <Icon name="phone" size={13} /> 手机传图
@@ -1923,14 +2135,14 @@ export default function AIConversation({ onNavigate, incomingSubjectId = '', onO
                     <Icon name="stop" size={12} /> 停止
                   </button>
                 ) : (
-                  <button type="button" className="ai-send-btn" onClick={() => send()} disabled={!input.trim() && !images.length} title="发送">
+                  <button type="button" className="ai-send-btn" onClick={() => send()} disabled={!input.trim() && !images.length && !files.length} title="发送">
                     <Icon name="send" size={15} />
                   </button>
                 )}
               </div>
             </div>
           <div className="ai-composer-foot">
-              图片会随会话保存，每个会话最多保留 200 张；写题库、记错题、改计划等动作执行前都会先让你确认。
+              可拖入文件或直接粘贴：图片按会话保存（每会话最多 200 张），文本文件（txt / md / csv / json / 代码等）会随本轮提问一起发给 AI；写题库、记错题、改计划等动作执行前都会先让你确认。
             </div>
           </div>
         </div>

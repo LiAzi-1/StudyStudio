@@ -1,20 +1,45 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import PaperSidebar from "./PaperSidebar.jsx";
 import SentencePanel from "./SentencePanel.jsx";
 import ZhPractice from "./ZhPractice.jsx";
 import PaperFloatCard from "./PaperFloatCard.jsx";
 import MarkDetail from "./MarkDetail.jsx";
 import SentenceList from "./SentenceList.jsx";
+import ContextMenu from "../../components/ui/ContextMenu.jsx";
+import { repairSpacing, repairSpacingWithMap } from "../../../shared/paperSpacing.mjs";
 
 const CATEGORY_META = {
   new: { label: "生词", className: "" },
   rare: { label: "熟词僻义", className: "is-rare" },
   writing: { label: "写作词汇", className: "is-writing" },
+  read: { label: "阅读标记", className: "is-read" },
 };
 
 const READING_PREFS_KEY = "openexam:paper:readingPrefs";
 const DEFAULT_READING_PREFS = { fontSize: 17, lineHeight: 1.85, width: 900 };
+
+// 分屏占比：右侧题目栏占分屏容器的宽度比例，可拖动中间分隔条调节并持久化
+const SPLIT_RATIO_KEY = "openexam:paper:splitRatio";
+const DEFAULT_SPLIT_RATIO = 0.32;
+const MIN_SPLIT_RATIO = 0.2;
+const MAX_SPLIT_RATIO = 0.66;
+const SPLIT_HANDLE_WIDTH = 12;
+
+function clampSplitRatio(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return DEFAULT_SPLIT_RATIO;
+  return Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, numeric));
+}
+
+function readSplitRatio() {
+  try {
+    const raw = window.localStorage.getItem(SPLIT_RATIO_KEY);
+    if (raw === null || raw === "") return DEFAULT_SPLIT_RATIO;
+    return clampSplitRatio(raw);
+  } catch {
+    return DEFAULT_SPLIT_RATIO;
+  }
+}
 
 function readReadingPrefs() {
   try {
@@ -89,7 +114,7 @@ function splitByLetters(text, letters, minCount) {
 
 function splitWordBank(text) {
   const source = String(text || "").replace(/\s+/g, " ").trim();
-  if (/(?:^|\s)\d{2}\.(?=[A-Z])/.test(source)) return null;
+  if (/(?:^|\s)\d{2}\.\s*(?=[A-Z"“'‘(\[])/.test(source)) return null;
   const bank = splitByLetters(source, "A-O", 8);
   if (!bank) return null;
   const average = bank.items.reduce((sum, item) => sum + item.length, 0) / bank.items.length;
@@ -97,22 +122,53 @@ function splitWordBank(text) {
   return bank;
 }
 
-function parseQuestions(text) {
-  const source = String(text || "").replace(/\s+/g, " ").trim();
-  const pattern = /(?:^|\s)(\d{2})\.(?=[A-Z])/g;
+/** 空白规整（连续空白折叠为一个空格、首尾去空）并记录每个规整字符对应的原文起止下标。 */
+function normalizeWithMap(text) {
+  const source = String(text || "");
+  let norm = "";
+  const startAt = [];
+  const endAt = [];
+  let i = 0;
+  while (i < source.length && /\s/.test(source[i])) i += 1;
+  while (i < source.length) {
+    if (/\s/.test(source[i])) {
+      let j = i;
+      while (j < source.length && /\s/.test(source[j])) j += 1;
+      if (j >= source.length) break;
+      norm += " ";
+      startAt.push(i);
+      endAt.push(j);
+      i = j;
+    } else {
+      norm += source[i];
+      startAt.push(i);
+      endAt.push(i + 1);
+      i += 1;
+    }
+  }
+  return { text: norm, startAt, endAt };
+}
+
+/**
+ * 解析已规整文本里的题目，并给出题干/选项在该文本中的起止偏移（加上 base）。
+ * 偏移用于把题目渲染节点映射回题目段原文，使题目栏也能划词标记并与单栏同步。
+ */
+function parseQuestionsWithOffsets(source, base = 0) {
+  const text = String(source || "");
+  const pattern = /(?:^|\s)(\d{2})\.\s*(?=[A-Z"“'‘(\[])/g;
   const starts = [];
-  let match = pattern.exec(source);
+  let match = pattern.exec(text);
   while (match) {
     starts.push({ number: match[1], start: match.index + (match[0].startsWith(" ") ? 1 : 0) });
-    match = pattern.exec(source);
+    match = pattern.exec(text);
   }
   if (!starts.length) return null;
 
   const questions = [];
   for (let index = 0; index < starts.length; index += 1) {
     const begin = starts[index].start;
-    const end = index + 1 < starts.length ? starts[index + 1].start : source.length;
-    const chunk = source.slice(begin, end).trim();
+    const end = index + 1 < starts.length ? starts[index + 1].start : text.length;
+    const chunk = text.slice(begin, end).trim();
     const optionPattern = /(?:^|\s)([A-D])\)/g;
     const optionStarts = [];
     let optionMatch = optionPattern.exec(chunk);
@@ -123,28 +179,70 @@ function parseQuestions(text) {
       });
       optionMatch = optionPattern.exec(chunk);
     }
-    const stem = chunk
-      .slice(0, optionStarts.length ? optionStarts[0].start : chunk.length)
-      .replace(/^\d{2}\.\s*/, "")
-      .trim();
-    if (!stem) continue;
+    const stemLimit = optionStarts.length ? optionStarts[0].start : chunk.length;
+    let stemStart = 3; // 跳过 "01." / "46."
+    while (stemStart < stemLimit && /\s/.test(chunk[stemStart])) stemStart += 1;
+    let stemEnd = stemLimit;
+    while (stemEnd > stemStart && /\s/.test(chunk[stemEnd - 1])) stemEnd -= 1;
+    if (stemEnd <= stemStart) continue;
 
     const options = new Map();
     optionStarts.forEach((option, optionIndex) => {
-      const optionText = chunk
-        .slice(option.start + 2, optionIndex + 1 < optionStarts.length ? optionStarts[optionIndex + 1].start : chunk.length)
-        .trim();
-      if (!options.has(option.letter)) options.set(option.letter, optionText);
+      const limit = optionIndex + 1 < optionStarts.length ? optionStarts[optionIndex + 1].start : chunk.length;
+      let textStart = option.start + 2;
+      while (textStart < limit && /\s/.test(chunk[textStart])) textStart += 1;
+      let textEnd = limit;
+      while (textEnd > textStart && /\s/.test(chunk[textEnd - 1])) textEnd -= 1;
+      if (options.has(option.letter)) return;
+      options.set(option.letter, {
+        letter: option.letter,
+        text: chunk.slice(textStart, textEnd),
+        start: base + begin + textStart,
+        end: base + begin + textEnd,
+      });
     });
     questions.push({
       number: starts[index].number,
-      stem,
-      options: [...options.entries()]
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([letter, optionText]) => ({ letter, text: optionText })),
+      stem: chunk.slice(stemStart, stemEnd),
+      stemStart: base + begin + stemStart,
+      stemEnd: base + begin + stemEnd,
+      options: [...options.values()].sort((a, b) => a.letter.localeCompare(b.letter)),
     });
   }
   return questions.length ? questions : null;
+}
+
+function parseQuestions(text) {
+  const source = String(text || "").replace(/\s+/g, " ").trim();
+  const list = parseQuestionsWithOffsets(source, 0);
+  if (!list) return null;
+  return list.map((question) => ({
+    number: question.number,
+    stem: question.stem,
+    options: question.options.map((option) => ({ letter: option.letter, text: option.text })),
+  }));
+}
+
+/** 解析原始段落文本里的题目，并把题干/选项偏移映射回原始文本下标。 */
+function parseQuestionsMapped(text) {
+  const source = String(text || "");
+  const norm = normalizeWithMap(source);
+  const list = parseQuestionsWithOffsets(norm.text, 0);
+  if (!list) return null;
+  const mapStart = (index) => (index < norm.startAt.length ? norm.startAt[index] : source.length);
+  const mapEnd = (start, end) => (end > start
+    ? (end - 1 < norm.endAt.length ? norm.endAt[end - 1] : source.length)
+    : mapStart(start));
+  return list.map((question) => ({
+    ...question,
+    stemStart: mapStart(question.stemStart),
+    stemEnd: mapEnd(question.stemStart, question.stemEnd),
+    options: question.options.map((option) => ({
+      ...option,
+      start: mapStart(option.start),
+      end: mapEnd(option.start, option.end),
+    })),
+  }));
 }
 
 function splitOptionContinuation(text) {
@@ -194,10 +292,15 @@ function resolveMarkSegments(marks) {
   return segments.sort((a, b) => a.start - b.start);
 }
 
+/**
+ * 真题卷 PDF 双栏排版会把选项抽成 A、C、B、D 顺序，只对这种顺序纠正回 A、B、C、D；
+ * 正常顺序（如 AI 出题的 A–D）保持原样，避免把选项打乱。
+ */
 function orderOptions(options) {
   if (!Array.isArray(options) || options.length !== 4) return options || [];
-  const rank = { A: 0, C: 1, B: 2, D: 3 };
-  return options.slice().sort((a, b) => (rank[a.letter] ?? 9) - (rank[b.letter] ?? 9));
+  if (options.map((option) => option.letter).join("") !== "ACBD") return options;
+  const byLetter = new Map(options.map((option) => [option.letter, option]));
+  return ["A", "B", "C", "D"].map((letter) => byLetter.get(letter));
 }
 
 function splitHeading(text) {
@@ -207,6 +310,14 @@ function splitHeading(text) {
   const heading = match[0].replace(/\s+/g, " ").trim();
   const rest = source.slice(match[0].length).trim();
   return { heading, rest };
+}
+
+/** 题号展示：AI 文章的题号补零存储（01–05），展示时去掉前导 0；原卷题号（36）保持原样。 */
+function displayQuestionNo(number) {
+  const value = String(number ?? "").trim();
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || !/^\d+$/.test(value)) return value;
+  return String(numeric);
 }
 
 function cleanInlineNoise(text) {
@@ -285,17 +396,37 @@ function splitArticleParagraph(text) {
 function splitLeadingOptions(text) {
   const source = String(text || "").replace(/\s+/g, " ").trim();
   if (!/^[A-D]\)/.test(source)) return null;
-  const questionAt = source.match(/(?:^|\s)\d{2}\.(?=[A-Z])/);
+  const questionAt = source.match(/(?:^|\s)\d{2}\.\s*(?=[A-Z"“'‘(\[])/);
   const end = questionAt ? questionAt.index : source.length;
-  const head = source.slice(0, end).trim();
-  const rest = source.slice(end).trim();
-  const parsed = splitByLetters(head, "A-D", 1);
-  if (!parsed) return null;
-  const options = parsed.items.map((item) => {
-    const match = item.match(/^([A-D])\s*\)\s*([\s\S]*)$/);
-    return match ? { letter: match[1], text: match[2].trim() } : null;
-  }).filter(Boolean);
-  return options.length ? { options, rest } : null;
+  const restRaw = source.slice(end);
+  const restStart = end + (restRaw.length - restRaw.trimStart().length);
+  const rest = restRaw.trim();
+  const head = source.slice(0, end);
+  const hits = [];
+  const pattern = /(?:^|\s)([A-D])\s*\)/g;
+  let match = pattern.exec(head);
+  while (match) {
+    hits.push({
+      letter: match[1],
+      at: match.index + (match[0].startsWith(" ") ? 1 : 0),
+      after: match.index + match[0].length,
+    });
+    match = pattern.exec(head);
+  }
+  if (!hits.length) return null;
+  const seen = new Set();
+  const options = [];
+  hits.forEach((hit, index) => {
+    const limit = index + 1 < hits.length ? hits[index + 1].at : end;
+    let textStart = hit.after;
+    while (textStart < limit && /\s/.test(source[textStart])) textStart += 1;
+    let textEnd = limit;
+    while (textEnd > textStart && /\s/.test(source[textEnd - 1])) textEnd -= 1;
+    if (seen.has(hit.letter)) return;
+    seen.add(hit.letter);
+    options.push({ letter: hit.letter, text: source.slice(textStart, textEnd), start: textStart, end: textEnd });
+  });
+  return options.length ? { options, rest, restStart } : null;
 }
 
 function buildPaperItems(paragraphs) {
@@ -306,15 +437,26 @@ function buildPaperItems(paragraphs) {
     items.push({ type: "question", ...pending });
     pending = null;
   };
+  // 选项条目带上所在段落与文本偏移（不可映射时为 null，仅用于展示）
+  const optionEntry = (option, paragraph, usable) => ({
+    text: option.text,
+    start: usable && Number.isInteger(option.start) ? option.start : null,
+    end: usable && Number.isInteger(option.end) ? option.end : null,
+    paragraph: usable ? paragraph : null,
+  });
 
   for (const paragraph of paragraphs) {
     // Section C 只是 Passage One/Two 的导语，不单独成块，也不单独展示。
     if (/^Section\s+C\b/i.test(String(paragraph.text || "").trim())) continue;
-    let source = cleanInlineNoise(paragraph.text);
+    const cleaned = cleanInlineNoise(paragraph.text);
+    const norm = normalizeWithMap(paragraph.text);
+    // 清洗后文本与规整文本一致时，解析出的偏移才能直接对应段落展示文本（用于划词标记）
+    const aligned = cleaned === norm.text;
+    let source = cleaned;
     const leading = splitLeadingOptions(source);
     if (leading && pending) {
       for (const option of leading.options) {
-        if (!pending.options.has(option.letter)) pending.options.set(option.letter, option.text);
+        if (!pending.options.has(option.letter)) pending.options.set(option.letter, optionEntry(option, paragraph, aligned));
       }
       source = leading.rest;
       if (pending.options.size >= 4) flush();
@@ -322,14 +464,24 @@ function buildPaperItems(paragraphs) {
     }
     if (!source) continue;
 
-    const questions = parseQuestions(source);
+    let questions = null;
+    if (aligned) {
+      const base = source === norm.text ? 0 : (leading && leading.rest === source ? leading.restStart : -1);
+      if (base >= 0) questions = parseQuestionsWithOffsets(norm.text.slice(base), base);
+    }
+    if (!questions) questions = parseQuestions(source);
     if (questions) {
       flush();
       questions.forEach((question, index) => {
+        const usable = aligned && Number.isInteger(question.stemStart) && Number.isInteger(question.stemEnd);
         const entry = {
           number: question.number,
           stem: question.stem,
-          options: new Map(question.options.map((option) => [option.letter, option.text])),
+          sourceIdx: paragraph.idx,
+          stemParagraph: usable ? paragraph : null,
+          stemStart: usable ? question.stemStart : null,
+          stemEnd: usable ? question.stemEnd : null,
+          options: new Map(question.options.map((option) => [option.letter, optionEntry(option, paragraph, usable)])),
         };
         if (index < questions.length - 1) items.push({ type: "question", ...entry });
         else pending = entry;
@@ -339,7 +491,7 @@ function buildPaperItems(paragraphs) {
     }
 
     if (pending) flush();
-    items.push({ type: "paragraph", paragraph });
+    items.push({ type: "paragraph", paragraph, sourceIdx: paragraph.idx });
   }
   flush();
 
@@ -348,9 +500,44 @@ function buildPaperItems(paragraphs) {
       ...item,
       options: [...item.options.entries()]
         .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([letter, text2]) => ({ letter, text: text2 })),
+        .map(([letter, option]) => ({
+          letter,
+          text: option.text,
+          start: option.start,
+          end: option.end,
+          paragraph: option.paragraph,
+        })),
     }
     : item));
+}
+
+/**
+ * 段落展示模型：展示文本用「PDF 丢空格修复」后的文本，库里存的标记偏移相对原文，
+ * 这里用 rawToDisplay 映射到展示下标；选区落库前再用 displayToRaw 换算回原文下标。
+ */
+function decorateParagraph(paragraph) {
+  const raw = String(paragraph.text || "");
+  const { text, map, inverse } = repairSpacingWithMap(raw);
+  if (text === raw) {
+    return { ...paragraph, rawText: raw, text: raw, displayToRaw: null, marks: paragraph.marks || [] };
+  }
+  const marks = (paragraph.marks || []).map((mark) => {
+    const start = Number(mark.startOffset);
+    const end = Number(mark.endOffset);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > raw.length || end <= start) return mark;
+    return { ...mark, startOffset: inverse[start], endOffset: inverse[end] };
+  });
+  return { ...paragraph, rawText: raw, text, displayToRaw: map, marks };
+}
+
+function selectionToRaw(paragraph, start, end) {
+  const raw = paragraph.rawText ?? paragraph.text ?? "";
+  const map = paragraph.displayToRaw;
+  const max = paragraph.text.length;
+  const clamp = (value) => Math.max(0, Math.min(Number(value) || 0, max));
+  const rawStart = map ? map[clamp(start)] : clamp(start);
+  const rawEnd = map ? map[clamp(end)] : clamp(end);
+  return { start: rawStart, end: rawEnd, text: raw.slice(rawStart, rawEnd) };
 }
 
 export default function PaperReader({ paperId, targetParagraphId = "", targetExampleText = "" }) {
@@ -360,8 +547,6 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
   const [paragraphs, setParagraphs] = useState([]);
   const [cursor, setCursor] = useState(0);
   const [hasMore, setHasMore] = useState(false);
-  const [reviewItems, setReviewItems] = useState([]);
-  const [showReview, setShowReview] = useState(false);
   const [sentenceTab, setSentenceTab] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -370,8 +555,11 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
   const [reExtracting, setReExtracting] = useState(false);
   const [activeMarkId, setActiveMarkId] = useState("");
   const [selection, setSelection] = useState(null);
-  const [sideOpen, setSideOpen] = useState(false);
-  const [activeSentence, setActiveSentence] = useState(null);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitRatio, setSplitRatio] = useState(readSplitRatio);
+  const [splitDragging, setSplitDragging] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [figures, setFigures] = useState([]);
   const [floats, setFloats] = useState([]);
   const [practiceTarget, setPracticeTarget] = useState(null);
   const [practiceOpen, setPracticeOpen] = useState(false);
@@ -382,6 +570,8 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
   const [answers, setAnswers] = useState({});
   const [ghostWords, setGhostWords] = useState([]);
   const [answerPop, setAnswerPop] = useState(null);
+  // 标记右键菜单：{ mark, x, y }
+  const [markMenu, setMarkMenu] = useState(null);
   const openAnswer = (no, event) => {
     const a = answers[Number(no)];
     if (!a) return;
@@ -400,27 +590,23 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
         className={`paper-answer-btn${inline ? " is-inline" : ""}`}
         onClick={(event) => { event.stopPropagation(); openAnswer(no, event); }}
         title={`查看第 ${no} 题答案与解析`}
-        style={{
-          padding: inline ? "0 4px" : "1px 8px",
-          marginLeft: inline ? 0 : 6,
-          fontSize: inline ? 11 : 12,
-          lineHeight: 1.6,
-          color: "#1d4ed8",
-          background: "#eef2ff",
-          border: "1px solid #c7d2fe",
-          borderRadius: 6,
-          cursor: "pointer",
-        }}
+        aria-label={`查看第 ${no} 题答案与解析`}
       >
         {inline ? no : "答案"}
       </button>
     );
   };
   const readerRef = useRef(null);
-  const sideToggleRef = useRef(null);
+  const questionPaneRef = useRef(null);
+  const splitBodyRef = useRef(null);
+  const splitDragCleanupRef = useRef(null);
   const loadMoreRef = useRef(null);
-  const floatZRef = useRef(100);
+  const floatZRef = useRef(10200);
   const floatsPaperRef = useRef("");
+  // 段落加载请求序号：切换章节/续载时丢弃过期响应，避免旧请求覆盖新内容
+  const blockReqRef = useRef(0);
+  // 展示层段落：修复 PDF 丢空格并映射标记偏移（见 decorateParagraph）
+  const viewParagraphs = useMemo(() => paragraphs.map(decorateParagraph), [paragraphs]);
 
   useEffect(() => {
     if (!paperId) {
@@ -478,6 +664,19 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
   }, [paperId]);
 
   useEffect(() => {
+    if (!paperId || !paperApi()?.figures) { setFigures([]); return undefined; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = unwrap(await paperApi().figures({ paperId }));
+        const list = Array.isArray(data?.figures) ? data.figures : [];
+        if (!cancelled) setFigures(list.filter((item) => item && item.data));
+      } catch { /* 无插图或通道不可用则忽略 */ }
+    })();
+    return () => { cancelled = true; };
+  }, [paperId]);
+
+  useEffect(() => {
     if (!paperApi()?.markedWords) return undefined;
     let cancelled = false;
     (async () => {
@@ -499,16 +698,61 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     writeSavedFloats(paperId, floats);
   }, [floats, paperId]);
 
+  // 选区工具条：点空白处或滚动正文/题目栏后收起，避免浮条停在旧位置
   useEffect(() => {
-    if (!sideOpen) return undefined;
+    if (!selection) return undefined;
+    const onDown = (event) => {
+      if (event.target?.closest?.(".paper-selbar, .paper-reader-scroll, .paper-question-pane-body")) return;
+      setSelection(null);
+    };
+    const onScroll = () => setSelection(null);
+    document.addEventListener("mousedown", onDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [selection]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SPLIT_RATIO_KEY, String(splitRatio));
+    } catch { /* 本地存储不可用时仅本次生效 */ }
+  }, [splitRatio]);
+
+  useEffect(() => () => { splitDragCleanupRef.current?.(); }, []);
+
+  useEffect(() => {
+    if (!answerPop) return undefined;
+    const onDown = (event) => {
+      if (event.target?.closest?.(".paper-answer-pop, .paper-answer-btn")) return;
+      setAnswerPop(null);
+    };
+    const onKey = (event) => { if (event.key === "Escape") setAnswerPop(null); };
+    const onScroll = () => setAnswerPop(null);
+    document.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [answerPop]);
+
+  useEffect(() => {
+    if (!fullscreen) return undefined;
+    document.body.classList.add("paper-fullscreen");
     const onKeyDown = (event) => {
       if (event.key !== "Escape") return;
-      setSideOpen(false);
-      sideToggleRef.current?.focus?.();
+      setFullscreen(false);
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [sideOpen]);
+    return () => {
+      document.body.classList.remove("paper-fullscreen");
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [fullscreen]);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -525,20 +769,23 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
   useEffect(() => { loadOverview(); }, [loadOverview]);
 
   const loadBlock = useCallback(async (targetSection, targetBlock, from, append) => {
+    const token = ++blockReqRef.current;
     setBusy(true);
     setError("");
     try {
       const data = unwrap(await paperApi().block({
         paperId, section: targetSection, blockKey: targetBlock || "", cursor: from, limit: 40,
       }));
+      // 期间用户已切换章节或触发新的加载：丢弃这次过期结果，防止旧内容覆盖/串段
+      if (token !== blockReqRef.current) return;
       setParagraphs((prev) => (append ? [...prev, ...data.paragraphs] : data.paragraphs));
       setCursor(data.nextCursor || 0);
       setHasMore(Boolean(data.hasMore));
       setActiveMarkId("");
     } catch (err) {
-      setError(err?.message || "加载段落失败");
+      if (token === blockReqRef.current) setError(err?.message || "加载段落失败");
     } finally {
-      setBusy(false);
+      if (token === blockReqRef.current) setBusy(false);
     }
   }, [paperId]);
 
@@ -597,16 +844,6 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     try { window.localStorage.setItem(READING_PREFS_KEY, JSON.stringify(next)); } catch { /* 本地存储不可用时仅本次生效 */ }
   };
 
-  const openReview = async () => {
-    try {
-      const data = unwrap(await paperApi().reviewList({ paperId }));
-      setReviewItems(data.items || []);
-      setShowReview(true);
-    } catch (err) {
-      setError(err?.message || "读取提取报告失败");
-    }
-  };
-
   const reExtract = async () => {
     setReExtracting(true);
     setError("");
@@ -622,19 +859,49 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     }
   };
 
-  const changeSection = async (paragraphId, next) => {
-    try {
-      unwrap(await paperApi().reviewUpdate({ paperId, paragraphId, section: next }));
-      setReviewItems((prev) => prev.map((item) => (item.paragraphId === paragraphId
-        ? { ...item, section: next, needsReview: 0 }
-        : item)));
-    } catch (err) {
-      setError(err?.message || "修改分区失败");
-    }
+  const startSplitDrag = (event) => {
+    if (event.button !== 0 || !splitBodyRef.current) return;
+    event.preventDefault();
+    const body = splitBodyRef.current;
+    const rect = body.getBoundingClientRect();
+    const applyFromX = (clientX) => {
+      const width = rect.width;
+      if (width <= 0) return;
+      const raw = rect.right - clientX - SPLIT_HANDLE_WIDTH / 2;
+      const minRight = 260;
+      const minLeft = 300;
+      const right = Math.max(minRight, Math.min(width - minLeft - SPLIT_HANDLE_WIDTH, raw));
+      setSplitRatio(Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, right / width)));
+    };
+    applyFromX(event.clientX);
+    setSplitDragging(true);
+    document.body.classList.add("is-split-dragging");
+    const onMove = (ev) => {
+      ev.preventDefault();
+      applyFromX(ev.clientX);
+    };
+    const cleanup = () => {
+      setSplitDragging(false);
+      document.body.classList.remove("is-split-dragging");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      splitDragCleanupRef.current = null;
+    };
+    const onUp = () => cleanup();
+    splitDragCleanupRef.current = cleanup;
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const onSplitHandleKey = (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowLeft" ? 0.02 : -0.02;
+    setSplitRatio((value) => Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, value + delta)));
   };
 
   const captureSelection = () => {
-    if (!readerRef.current) return;
+    if (!readerRef.current && !questionPaneRef.current) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) {
       setSelection(null);
@@ -645,24 +912,32 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     const endNode = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
     const startPara = startNode?.closest?.("[data-pid]");
     const endPara = endNode?.closest?.("[data-pid]");
-    if (!startPara || startPara !== endPara || !readerRef.current.contains(startPara)) {
+    // 正文区与分屏题目栏都可以划词：题目文本节点同样带 data-pid + data-base（题目段内的偏移起点）
+    const inReader = Boolean(readerRef.current?.contains(startPara));
+    const inQuestionPane = Boolean(questionPaneRef.current?.contains(startPara));
+    if (!startPara || startPara !== endPara || (!inReader && !inQuestionPane)) {
       setSelection(null);
       return;
     }
-    const paragraph = paragraphs.find((item) => item.id === startPara.dataset.pid);
+    const paragraph = viewParagraphs.find((item) => item.id === startPara.dataset.pid);
     const raw = range.toString();
     const needle = raw.trim();
     if (!paragraph || !needle) {
       setSelection(null);
       return;
     }
+    // 同一段落可能拆成多段渲染（小标题 / 导语 / 多个正文段），data-base 是该分段在整段文本里的起点
+    const base = Math.max(0, Number(startPara.dataset.base) || 0);
     const pre = range.cloneRange();
     pre.selectNodeContents(startPara);
     pre.setEnd(range.startContainer, range.startOffset);
-    let start = pre.toString().length + (raw.length - raw.trimStart().length);
+    let start = base + pre.toString().length + (raw.length - raw.trimStart().length);
     let end = start + needle.length;
     if (paragraph.text.slice(start, end) !== needle) {
-      const at = paragraph.text.indexOf(needle);
+      // DOM 内含内联标签/幽灵词会导致偏移错位：优先从选中位置附近回退查找，避免命中第一处而非所选处
+      let at = paragraph.text.indexOf(needle, Math.max(base, start - 2));
+      if (at < 0) at = paragraph.text.indexOf(needle, base);
+      if (at < 0) at = paragraph.text.indexOf(needle);
       if (at < 0) {
         setSelection(null);
         return;
@@ -670,13 +945,17 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
       start = at;
       end = at + needle.length;
     }
+    // 展示文本上的选区换算回原文偏移：标记/长难句按原文落库，库里文本与偏移才一致
+    const target = selectionToRaw(paragraph, start, end);
     const rect = range.getBoundingClientRect();
     setSelection({
       paragraphId: paragraph.id,
-      text: needle,
-      start,
-      end,
+      text: target.text,
+      displayText: needle,
+      start: target.start,
+      end: target.end,
       top: rect.top,
+      bottom: rect.bottom,
       left: rect.left + rect.width / 2,
     });
   };
@@ -700,10 +979,11 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
         end: selection.end,
         category,
       }));
-      const markText = data.mark?.text || selection.text;
+      const markText = repairSpacing(data.mark?.text || selection.text || selection.displayText || "");
       const kind = data.mark?.markKind || "word";
       const messages = [];
       if (kind === "sentence") messages.push(`已记录长难句「${markText}」`);
+      else if (category === "read") messages.push(`已标记「${markText}」为阅读标记（不记入词库）`);
       else messages.push(`已标记「${markText}」为${CATEGORY_META[category].label}`);
       if (data.autoLinked) messages.push("已加入词库");
       if (data.corrected) messages.push(`已自动修正 ${data.corrected.from} → ${data.corrected.to}`);
@@ -738,6 +1018,71 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     }
   };
 
+  // 右键菜单：改分类 / 删除标记。改分类同步更新标记与已入词库卡片，刷新后高亮颜色随之变化。
+  const changeMarkCategory = async (mark, category) => {
+    if (!mark || mark.category === category) { setMarkMenu(null); return; }
+    setMarkMenu(null);
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      unwrap(await paperApi().markUpdateCategory({ markId: mark.id, category }));
+      setNotice(`已改为「${CATEGORY_META[category]?.label || category}」。`);
+      await refreshBlock();
+    } catch (err) {
+      setError(err?.message || "修改分类失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteMark = async (mark) => {
+    if (!mark) { setMarkMenu(null); return; }
+    setMarkMenu(null);
+    const prompt = mark.category === "read"
+      ? `删除阅读标记「${repairSpacing(mark.text)}」？`
+      : `删除「${repairSpacing(mark.text)}」的标记？卡片与例句会保留。`;
+    if (!window.confirm?.(prompt)) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      unwrap(await paperApi().markRemove({ markId: mark.id }));
+      setNotice("标记已删除，卡片与例句保留。");
+      await refreshBlock();
+    } catch (err) {
+      setError(err?.message || "删除标记失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 右键菜单项：分类切换（当前分类打勾）+ 删除
+  const markMenuItems = (() => {
+    if (!markMenu?.mark) return [];
+    const mark = markMenu.mark;
+    const isSentence = mark.markKind === "sentence";
+    const items = [];
+    if (!isSentence) {
+      for (const key of ["new", "rare", "writing", "read"]) {
+        items.push({
+          key: `cat-${key}`,
+          label: `${mark.category === key ? "✓ " : "　"}${CATEGORY_META[key].label}`,
+          onClick: () => changeMarkCategory(mark, key),
+        });
+      }
+      items.push({ type: "separator" });
+    }
+    items.push({ key: "open", label: "打开详情", onClick: () => openMarkFloat(mark, { clientX: markMenu.x, clientY: markMenu.y }) });
+    items.push({
+      key: "del",
+      label: isSentence ? "删除勾画" : "删除标记",
+      danger: true,
+      onClick: () => deleteMark(mark),
+    });
+    return items;
+  })();
+
   const addSentenceMark = async () => {
     if (!selection) return;
     setBusy(true);
@@ -771,7 +1116,7 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     await refreshBlock();
   };
 
-  const resolveFloatMark = (panel) => paragraphs
+  const resolveFloatMark = (panel) => viewParagraphs
     .flatMap((paragraph) => paragraph.marks || [])
     .find((mark) => mark.id === panel.markId) || panel.mark || null;
 
@@ -832,11 +1177,11 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     });
   };
 
-  const activeMark = paragraphs
+  const activeMark = viewParagraphs
     .flatMap((paragraph) => paragraph.marks || [])
     .find((mark) => mark.id === activeMarkId) || null;
 
-  const allMarks = paragraphs.flatMap((paragraph) => paragraph.marks || []);
+  const allMarks = viewParagraphs.flatMap((paragraph) => paragraph.marks || []);
 
   const ghostPattern = (() => {
     const list = Array.isArray(ghostWords) ? ghostWords.filter(Boolean) : [];
@@ -856,7 +1201,7 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     while ((match = ghostPattern.exec(source))) {
       if (match[0].length === 0) { ghostPattern.lastIndex += 1; continue; }
       if (match.index > last) nodes.push(<React.Fragment key={`gt${last}`}>{renderWithBlanks(source.slice(last, match.index), blockLabel)}</React.Fragment>);
-      nodes.push(<span key={`gh${match.index}`} className="paper-ghost-mark" style={{ color: "#b8b8b8" }}>{match[0]}</span>);
+      nodes.push(<span key={`gh${match.index}`} className="paper-ghost-mark">{match[0]}</span>);
       last = match.index + match[0].length;
     }
     if (!nodes.length) return renderWithBlanks(source, blockLabel);
@@ -885,51 +1230,174 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     return nodes;
   };
 
-  const renderMarkedText = (paragraph) => {
+  // 段落标号（A) / B) …）渲染为独立标签，DOM 文本与展示文本等长，选区偏移不受影响
+  const renderLeadBody = (text, blockLabel) => {
+    const source = String(text || "");
+    const lead = /^([A-O])\)(?=[A-Z])/.exec(source);
+    if (!lead) return renderBody(source, blockLabel);
+    return (
+      <>
+        <span className="paper-para-tag">{lead[1]})</span>
+        {renderBody(source.slice(2), blockLabel)}
+      </>
+    );
+  };
+
+  // 渲染 [from, to) 区间：命中的标记渲染为可点高亮，其余走 renderBody（幽灵词 / 空格编号）
+  const renderMarkRange = (paragraph, from, to, withLead = false) => {
+    const text = paragraph.text;
     const marks = (paragraph.marks || []).filter((mark) => (
-      mark.startOffset >= 0 && mark.endOffset <= paragraph.text.length && mark.endOffset > mark.startOffset
+      mark.startOffset >= 0 && mark.endOffset <= text.length && mark.endOffset > mark.startOffset
+      && mark.endOffset > from && mark.startOffset < to
     ));
     const segments = resolveMarkSegments(marks);
-    if (!segments.length) {
-      if (paragraph.id === flashId && targetExampleText) {
-        const at = paragraph.text.indexOf(targetExampleText);
-        if (at >= 0) {
-          return (
-            <>
-              {renderBody(paragraph.text.slice(0, at), paragraph.blockLabel)}
-              <mark className="paper-example-hl">{targetExampleText}</mark>
-              {renderBody(paragraph.text.slice(at + targetExampleText.length), paragraph.blockLabel)}
-            </>
-          );
-        }
-      }
-      return renderGhost(paragraph.text, paragraph.blockLabel);
-    }
     const nodes = [];
-    let position = 0;
+    let position = from;
     for (const segment of segments) {
-      const { mark, start, end } = segment;
-      if (start > position) nodes.push(renderBody(paragraph.text.slice(position, start), paragraph.blockLabel));
+      const start = Math.max(segment.start, from);
+      const end = Math.min(segment.end, to);
+      if (end <= start) continue;
+      if (start > position) {
+        const chunk = text.slice(position, start);
+        nodes.push(position === 0 && withLead
+          ? <React.Fragment key={`lead-${start}`}>{renderLeadBody(chunk, paragraph.blockLabel)}</React.Fragment>
+          : renderBody(chunk, paragraph.blockLabel));
+      }
+      const { mark } = segment;
       const kind = ["word", "phrase", "sentence"].includes(mark.markKind) ? mark.markKind : "word";
       nodes.push(
         <span
           key={`${mark.id}-${start}`}
-          className={`paper-mark is-${kind} ${mark.cardId ? "is-linked" : ""} ${activeMarkId === mark.id ? "is-active" : ""}`}
+          className={`paper-mark is-${kind} ${mark.category === "read" ? "is-read" : ""} ${mark.cardId ? "is-linked" : ""} ${activeMarkId === mark.id ? "is-active" : ""}`}
           role="button"
           tabIndex={0}
           onClick={(event) => { event.stopPropagation(); setActiveMarkId(mark.id); openMarkFloat(mark, event); }}
           onKeyDown={(event) => { if (event.key === "Enter") { setActiveMarkId(mark.id); openMarkFloat(mark); } }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setActiveMarkId(mark.id);
+            setMarkMenu({ mark, x: event.clientX, y: event.clientY });
+          }}
         >
-          {paragraph.text.slice(start, end)}
+          {text.slice(start, end)}
         </span>,
       );
       position = end;
     }
-    if (position < paragraph.text.length) nodes.push(renderBody(paragraph.text.slice(position), paragraph.blockLabel));
+    if (position < to) {
+      const chunk = text.slice(position, to);
+      nodes.push(position === 0 && withLead ? renderLeadBody(chunk, paragraph.blockLabel) : renderBody(chunk, paragraph.blockLabel));
+    }
     return nodes;
   };
 
+  const renderMarkedText = (paragraph) => {
+    const segments = resolveMarkSegments((paragraph.marks || []).filter((mark) => (
+      mark.startOffset >= 0 && mark.endOffset <= paragraph.text.length && mark.endOffset > mark.startOffset
+    )));
+    if (!segments.length) {
+      if (paragraph.id === flashId && targetExampleText) {
+        const example = [targetExampleText, repairSpacing(targetExampleText)]
+          .find((candidate) => candidate && paragraph.text.includes(candidate));
+        const at = example ? paragraph.text.indexOf(example) : -1;
+        if (at >= 0) {
+          return (
+            <>
+              {renderLeadBody(paragraph.text.slice(0, at), paragraph.blockLabel)}
+              <mark className="paper-example-hl">{example}</mark>
+              {renderBody(paragraph.text.slice(at + example.length), paragraph.blockLabel)}
+            </>
+          );
+        }
+      }
+      return renderLeadBody(paragraph.text, paragraph.blockLabel);
+    }
+    return renderMarkRange(paragraph, 0, paragraph.text.length, true);
+  };
+
+  // 选词填空词库：两列网格（PDF 原文就是 A|I、B|J 两列），字母与单词分开排版；
+  // 词库里已有的标记照常高亮可点，所以按区间渲染而不是整段纯文本。
+  const renderWordBank = (paragraph, head = "") => {
+    const text = paragraph.text;
+    const pattern = /(?:^|\s)([A-O])\s*\)/g;
+    const items = [];
+    let match;
+    while ((match = pattern.exec(text))) {
+      const letterAt = match.index + match[0].indexOf(match[1]);
+      let wordStart = match.index + match[0].length;
+      while (wordStart < text.length && /\s/.test(text[wordStart])) wordStart += 1;
+      items.push({ letter: match[1], letterAt, wordStart });
+    }
+    if (!items.length) return renderBody(text, paragraph.blockLabel);
+    return (
+      <>
+        {head ? <p className="paper-para is-note">{head}</p> : null}
+        <div className="paper-wordbank" role="list">
+          {items.map((item, index) => {
+            const nextAt = index + 1 < items.length ? items[index + 1].letterAt : text.length;
+            let wordEnd = nextAt;
+            while (wordEnd > item.wordStart && /\s/.test(text[wordEnd - 1])) wordEnd -= 1;
+            return (
+              <span key={`${item.letter}-${index}`} className="paper-wordbank-item" role="listitem">
+                <b className="paper-wordbank-letter">{item.letter})</b>
+                {" "}
+                <span className="paper-wordbank-word">
+                  {wordEnd > item.wordStart ? renderMarkRange(paragraph, item.wordStart, wordEnd) : null}
+                  {index + 1 < items.length ? " " : ""}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      </>
+    );
+  };
+
+  // 题目文本片段（题干/选项）：带 data-pid + data-base 时按题目段偏移渲染，支持标记高亮与划词；
+  // 否则退回纯文本渲染（历史数据 / 文本无法对齐时）。
+  const renderQuestionPart = (paragraph, start, end, fallbackText, blockLabel, className) => {
+    const usable = paragraph
+      && Number.isInteger(start) && Number.isInteger(end)
+      && start >= 0 && end > start && end <= paragraph.text.length;
+    if (usable) {
+      return (
+        <span className={className} data-pid={paragraph.id} data-base={start}>
+          {renderMarkRange(paragraph, start, end)}
+        </span>
+      );
+    }
+    return <span className={className}>{renderGhost(fallbackText, blockLabel)}</span>;
+  };
+
+  const renderQuestionBlock = (question, blockLabel, keyPrefix = "q") => {
+    const stemParagraph = question.stemParagraph || null;
+    return (
+      <div key={`${keyPrefix}-${question.number}`} className="paper-question">
+        <div className="paper-question-stem">
+          <span className="paper-q-no">{displayQuestionNo(question.number)}.</span>
+          {" "}
+          {renderQuestionPart(stemParagraph, question.stemStart, question.stemEnd, question.stem, blockLabel, "paper-question-text")}
+          {answerButton(question.number)}
+        </div>
+        {question.options.length ? (
+          <div className="paper-options">
+            {orderOptions(question.options).map((option) => (
+              <span key={option.letter} className="paper-option">
+                <b className="paper-option-letter">{option.letter})</b>
+                {" "}
+                {renderQuestionPart(option.paragraph || null, option.start, option.end, option.text, blockLabel, "paper-option-text")}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderParagraphBody = (paragraph) => {
+    const bank = splitWordBank(paragraph.text);
+    if (bank) return renderWordBank(paragraph, bank.head);
     if ((paragraph.marks || []).length) return renderMarkedText(paragraph);
 
     const heading = splitHeading(paragraph.text);
@@ -942,29 +1410,15 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
       );
     }
 
-    const bank = splitWordBank(paragraph.text);
-    if (bank) {
-      return (
-        <div className="paper-wordbank">
-          {bank.items.map((item, index) => <React.Fragment key={index}>{renderGhost(item, paragraph.blockLabel)}</React.Fragment>)}
-        </div>
-      );
-    }
-
-    const questions = parseQuestions(paragraph.text);
+    const questions = parseQuestionsMapped(paragraph.text);
     if (questions) {
       return (
         <div className="paper-questions">
-          {questions.map((question) => (
-            <div key={question.number} className="paper-question">
-              <div className="paper-question-stem"><span className="paper-q-no">{question.number}.</span> {renderGhost(question.stem, paragraph.blockLabel)}</div>
-              <div className="paper-options">
-                {orderOptions(question.options).map((option) => (
-                  <span key={option.letter} className="paper-option">{option.letter}) {renderGhost(option.text, paragraph.blockLabel)}</span>
-                ))}
-              </div>
-            </div>
-          ))}
+          {questions.map((question) => renderQuestionBlock({
+            ...question,
+            stemParagraph: paragraph,
+            options: question.options.map((option) => ({ ...option, paragraph })),
+          }, paragraph.blockLabel))}
         </div>
       );
     }
@@ -981,28 +1435,135 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
     return renderBody(paragraph.text, paragraph.blockLabel);
   };
 
-  const paperItems = buildPaperItems(paragraphs);
+  const paperItems = useMemo(() => buildPaperItems(viewParagraphs), [viewParagraphs]);
+
+  // 插图：按段落 idx 插在对应段落之前（idx 对应正文段落序号；超出末尾的放在最后）
+  const displayItems = useMemo(() => {
+    if (!figures.length) return paperItems;
+    const byIdx = new Map();
+    for (const figure of figures) {
+      const idx = Number(figure.idx);
+      if (!Number.isFinite(idx)) continue;
+      const list = byIdx.get(idx) || [];
+      list.push(figure);
+      byIdx.set(idx, list);
+    }
+    const keys = [...byIdx.keys()].sort((a, b) => a - b);
+    const emitted = new Set();
+    const out = [];
+    const emitUpTo = (idx) => {
+      for (const key of keys) {
+        if (emitted.has(key) || key > idx) continue;
+        emitted.add(key);
+        for (const figure of byIdx.get(key) || []) out.push({ type: "figure", figure });
+      }
+    };
+    for (const item of paperItems) {
+      const idx = Number(item.sourceIdx);
+      if (Number.isFinite(idx)) emitUpTo(idx);
+      out.push(item);
+    }
+    emitUpTo(Number.POSITIVE_INFINITY);
+    return out;
+  }, [paperItems, figures]);
+
+  // 分屏：左侧正文、右侧题目并排；当前分区没有题目时退回单栏
+  const questionItems = useMemo(() => displayItems.filter((item) => item.type === "question"), [displayItems]);
+  const articleItems = useMemo(() => displayItems.filter((item) => item.type !== "question"), [displayItems]);
+  const splitActive = splitOpen && questionItems.length > 0;
+
+  const renderDisplayItem = (item, index) => {
+    if (item.type === "figure") {
+      const figure = item.figure;
+      return (
+        <figure key={figure.id || `fig-${index}`} className="paper-figure">
+          <img
+            src={figure.data}
+            alt=""
+            style={Number(figure.width) > 0 ? { width: `${Number(figure.width)}px` } : undefined}
+          />
+        </figure>
+      );
+    }
+    if (item.type === "question" && item.options.length) {
+      return renderQuestionBlock(item, "", `q${index}`);
+    }
+    if (item.type === "question") {
+      return (
+        <p key={`q-${item.number}-${index}`} className="paper-para paper-para-question">
+          <span className="paper-q-no">{displayQuestionNo(item.number)}.</span>
+          {" "}
+          {renderQuestionPart(item.stemParagraph, item.stemStart, item.stemEnd, item.stem, "", "paper-question-text")}
+          {answerButton(item.number)}
+        </p>
+      );
+    }
+    const paragraph = item.paragraph;
+    // 选词填空词库：整段渲染为词表网格，不再被按正文拆成十几行（已有标记照常高亮）
+    const bank = splitWordBank(paragraph.text);
+    if (bank && !bank.head) {
+      return (
+        <div key={paragraph.id} className={`paper-para paper-para-bank ${flashId === paragraph.id ? "is-flash" : ""}`} data-pid={paragraph.id}>
+          {renderWordBank(paragraph)}
+        </div>
+      );
+    }
+    if (!(paragraph.marks || []).length) {
+      const parts = splitArticleParagraph(paragraph.text);
+      if (parts.length) {
+        // 每个分段都标出它在整段文本里的起点：拆成多段后每段都能划词，偏移按整段算
+        let partCursor = 0;
+        const placed = parts.map((part) => {
+          const at = paragraph.text.indexOf(part.text, partCursor);
+          if (at < 0) return { ...part, base: -1 };
+          partCursor = at + part.text.length;
+          return { ...part, base: at };
+        });
+        return (
+          <React.Fragment key={paragraph.id}>
+            {placed.map((part, partIndex) => (
+              <p
+                key={`${paragraph.id}-${partIndex}`}
+                className={`paper-para ${part.kind === "heading" ? "is-heading" : ""} ${part.kind === "title" ? "is-title" : ""} ${part.kind === "note" ? "is-note" : ""} ${part.kind === "body" ? "is-body" : ""} ${flashId === paragraph.id ? "is-flash" : ""}`}
+                data-pid={part.base >= 0 ? paragraph.id : undefined}
+                data-base={part.base >= 0 ? part.base : undefined}
+              >
+                {part.kind === "heading" || part.kind === "title"
+                  ? <strong className="paper-heading">{part.text}</strong>
+                  : renderLeadBody(part.text, paragraph.blockLabel)}
+              </p>
+            ))}
+          </React.Fragment>
+        );
+      }
+    }
+    return (
+      <p
+        key={item.paragraph.id}
+        className={`paper-para ${flashId === item.paragraph.id ? "is-flash" : ""}`}
+        data-pid={item.paragraph.id}
+      >
+        {renderParagraphBody(item.paragraph)}
+      </p>
+    );
+  };
 
   if (error && !overview) return <div className="tw-error">{error}</div>;
   if (!overview) return <div className="paper-loading">读取结构…</div>;
 
   const paper = overview.paper || {};
-  const allSections = overview.sectionCounts || [];
-  const sections = allSections.filter((item) => item.section === "reading"
-    || (item.section === "writing" && item.n > 0));
-  const listeningCount = allSections.find((item) => item.section === "listening")?.n || 0;
-  const active = allSections.find((item) => item.section === section);
 
-  return (
-    <div className="paper-reader">
-      <div className="paper-extract-bar">
-        <span className={`tw-chip ${paper.extractStatus === "ready" ? "is-new" : "is-warn"}`}>
-          提取：{paper.extractStatus === "ready" ? "完整" : "待确认"}
-        </span>
-        {listeningCount ? <span className="tw-muted">听力 {listeningCount} 段（不展示）</span> : null}
+  // 全屏阅读：portal 到 body，避免被宿主容器的 transform 限制 fixed 定位
+  const content = (
+    <div className={`paper-reader ${fullscreen ? "is-fullscreen" : ""} ${splitActive ? "is-split" : ""}`}>
+      <div className="paper-reader-bar">
+        {fullscreen ? <strong className="paper-reader-bar-title">{paper.title || "阅读"}</strong> : null}
         <span className="tw-spacer" />
+        {splitOpen && !splitActive && !sentenceTab ? (
+          <span className="tw-muted paper-reader-notice">本分区暂无题目，无法分屏</span>
+        ) : null}
         {notice ? (
-          <span className="tw-muted" role="status">
+          <span className="tw-muted paper-reader-notice" role="status">
             {notice}
             {undoMark ? (
               <button type="button" className="paper-link-btn" style={{ marginLeft: 6 }} onClick={revertCorrection}>
@@ -1011,17 +1572,38 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
             ) : null}
           </span>
         ) : null}
-        {section === "reading" ? (
-          <button type="button" ref={sideToggleRef} className="tw-btn tw-btn-ghost paper-side-toggle" onClick={() => setSideOpen(true)}>
-            标记与句子（{allMarks.length}）
-          </button>
-        ) : null}
-        <button type="button" className="tw-btn tw-btn-ghost" aria-expanded={showReadingPrefs} onClick={() => setShowReadingPrefs((value) => !value)}>
-          阅读设置
+        <button
+          type="button"
+          className="tw-btn tw-btn-ghost"
+          aria-pressed={sentenceTab}
+          onClick={() => setSentenceTab((value) => !value)}
+        >
+          {sentenceTab ? "返回阅读" : "长难句库"}
         </button>
-
-        <button type="button" className="tw-btn tw-btn-ghost" disabled={reExtracting} onClick={reExtract}>
-          {reExtracting ? "重新提取中…" : "重新提取"}
+        <button
+          type="button"
+          className={`tw-btn tw-btn-ghost ${splitOpen ? "is-on" : ""}`}
+          aria-pressed={splitOpen}
+          title="左侧读文章，右侧看题目"
+          onClick={() => setSplitOpen((value) => !value)}
+        >
+          分屏
+        </button>
+        <button
+          type="button"
+          className={`tw-btn tw-btn-ghost ${fullscreen ? "is-on" : ""}`}
+          aria-pressed={fullscreen}
+          onClick={() => setFullscreen((value) => !value)}
+        >
+          {fullscreen ? "退出全屏" : "全屏"}
+        </button>
+        <button
+          type="button"
+          className="tw-btn tw-btn-ghost"
+          aria-expanded={showReadingPrefs}
+          onClick={() => setShowReadingPrefs((value) => !value)}
+        >
+          阅读设置
         </button>
       </div>
 
@@ -1052,151 +1634,77 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
             </select>
           </label>
           <button type="button" className="tw-btn tw-btn-ghost" onClick={() => updateReadingPrefs(DEFAULT_READING_PREFS)}>恢复默认</button>
+          <button type="button" className="tw-btn tw-btn-ghost" disabled={reExtracting} onClick={reExtract}>
+            {reExtracting ? "重新提取中…" : "重新提取"}
+          </button>
           <span className="tw-muted">仅影响阅读，不改变原文与标记位置</span>
         </div>
       ) : null}
 
-      <div className="paper-section-tabs">
-        {sections.map((item) => (
-          <button
-            key={item.section}
-            type="button"
-            className={`paper-section-tab ${!sentenceTab && section === item.section ? "active" : ""}`}
-            onClick={() => { setSentenceTab(false); setSection(item.section); setBlockKey(""); }}
-          >
-            {item.section === "reading" ? "阅读" : "写作"}
-            <span>{item.n}</span>
-          </button>
-        ))}
-        <button
-          type="button"
-          className={`paper-section-tab ${sentenceTab ? "active" : ""}`}
-          onClick={() => setSentenceTab(true)}
+      {!sentenceTab ? (
+        <div
+          className="paper-reader-body"
+          ref={splitBodyRef}
+          style={splitActive ? {
+            "--split-left": `${(1 - splitRatio).toFixed(4)}fr`,
+            "--split-right": `${splitRatio.toFixed(4)}fr`,
+          } : undefined}
         >
-          长难句
-          <span>库</span>
-        </button>
-      </div>
-
-      {!sentenceTab && section === "writing" ? (
-        <div className="paper-writing-placeholder">
-          <strong>写作 · 后续开放</strong>
-          <span>本区暂不展开题面，可在后续版本练习写作。</span>
-        </div>
-      ) : null}
-
-      {!sentenceTab && section === "listening" ? (
-        <div className="paper-writing-placeholder">
-          <strong>听力 · 本期不展示</strong>
-          <span>听力正文将在后续版本单独实现。</span>
-        </div>
-      ) : null}
-
-      {section === "reading" && !sentenceTab ? (
-        <div className="paper-reader-body">
-          <div>
-            {overview.blocks?.length ? (
-              <div className="paper-block-row">
-                {overview.blocks.filter((block) => block.section === "reading").map((block) => (
-                  <button
-                    key={block.blockKey}
-                    type="button"
-                    className={`paper-block-chip ${blockKey === block.blockKey ? "active" : ""}`}
-                    onClick={() => setBlockKey(block.blockKey)}
-                  >
-                    {block.blockLabel || block.blockKey}
-                  </button>
-                ))}
-                <button type="button" className={`paper-block-chip ${blockKey ? "" : "active"}`} onClick={() => setBlockKey("")}>全部块</button>
-              </div>
-            ) : null}
-
+          <div className="paper-reader-main">
             <div
               className="paper-reader-scroll"
               ref={readerRef}
               onMouseUp={captureSelection}
-              style={{ maxWidth: readingPrefs.width, fontSize: readingPrefs.fontSize, lineHeight: readingPrefs.lineHeight }}
+              style={{ maxWidth: splitActive ? "none" : readingPrefs.width, fontSize: readingPrefs.fontSize, lineHeight: readingPrefs.lineHeight }}
             >
-              {paperItems.map((item, index) => {
-                if (item.type === "question" && item.options.length) {
-                  return (
-                    <div key={`q-${item.number}-${index}`} className="paper-question">
-                      <div className="paper-question-stem"><span className="paper-q-no">{item.number}.</span> {item.stem}</div>
-                      <div className="paper-options">
-                        {orderOptions(item.options).map((option) => (
-                          <span key={option.letter} className="paper-option">{option.letter}) {option.text}</span>
-                        ))}
-                      </div>
-                      {answerButton(item.number)}
-                    </div>
-                  );
-                }
-                if (item.type === "question") {
-                  return (
-                    <p key={`q-${item.number}-${index}`} className="paper-para">
-                      <span className="paper-q-no">{item.number}.</span> {item.stem}
-                      {answerButton(item.number)}
-                    </p>
-                  );
-                }
-                const paragraph = item.paragraph;
-                if (!(paragraph.marks || []).length) {
-                  const parts = splitArticleParagraph(paragraph.text);
-                  if (parts.length) {
-                    return (
-                      <React.Fragment key={paragraph.id}>
-                        {parts.map((part, partIndex) => (
-                          <p
-                            key={`${paragraph.id}-${partIndex}`}
-                            className={`paper-para ${part.kind === "heading" ? "is-heading" : ""} ${part.kind === "title" ? "is-title" : ""} ${part.kind === "note" ? "is-note" : ""} ${flashId === paragraph.id ? "is-flash" : ""}`}
-                            data-pid={partIndex === parts.length - 1 ? paragraph.id : undefined}
-                          >
-                            {part.kind === "heading" || part.kind === "title"
-                              ? <strong className="paper-heading">{part.text}</strong>
-                              : renderBody(part.text, paragraph.blockLabel)}
-                          </p>
-                        ))}
-                      </React.Fragment>
-                    );
-                  }
-                }
-                return (
-                  <p
-                    key={item.paragraph.id}
-                    className={`paper-para ${flashId === item.paragraph.id ? "is-flash" : ""}`}
-                    data-pid={item.paragraph.id}
-                  >
-                    {renderParagraphBody(item.paragraph)}
-                  </p>
-                );
-              })}
-              {!paperItems.length ? <div className="paper-side-empty">该分区暂无可读段落。</div> : null}
+              {(splitActive ? articleItems : displayItems).map(renderDisplayItem)}
+              {!(splitActive ? articleItems : displayItems).length ? <div className="paper-side-empty">该分区暂无可读段落。</div> : null}
             </div>
 
             <div className="paper-load-row" ref={loadMoreRef}>
-              <span className="tw-muted">已加载 {paragraphs.length} / {active?.n ?? paragraphs.length}</span>
               {hasMore ? (
                 <button type="button" className="tw-btn" onClick={() => loadBlock(section, blockKey, cursor, true)} disabled={busy}>
-                  {busy ? "加载中…" : "加载更多（40 段）"}
+                  {busy ? "加载中…" : "加载更多"}
                 </button>
               ) : null}
             </div>
           </div>
 
-          {sideOpen ? (
-            <PaperSidebar
-              paperId={paperId}
-              marks={allMarks}
-              activeMark={activeMark}
-              open={sideOpen}
-              sentencesRefresh={sentencesRefresh}
-              onSelect={(mark) => { setActiveMarkId(mark.id); openMarkFloat(mark); }}
-              onSaved={onMarkSaved}
-              onRemoved={onMarkRemoved}
-              onOpenSentence={(sentence) => openSentenceFloat(sentence)}
-              onStartPractice={(sentence) => { setPracticeTarget(sentence || null); setPracticeOpen(true); }}
-              onClose={() => setSideOpen(false)}
-            />
+          {splitActive ? (
+            <>
+              <div
+                className={`paper-split-handle${splitDragging ? " is-dragging" : ""}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="拖动调节文章与题目栏宽度"
+                aria-valuenow={Math.round(splitRatio * 100)}
+                aria-valuemin={Math.round(MIN_SPLIT_RATIO * 100)}
+                aria-valuemax={Math.round(MAX_SPLIT_RATIO * 100)}
+                tabIndex={0}
+                title="拖动调节左右占比，双击恢复默认"
+                onMouseDown={startSplitDrag}
+                onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+                onKeyDown={onSplitHandleKey}
+              />
+              <aside className="paper-question-pane" aria-label="题目">
+                <div className="paper-question-pane-head">
+                  <strong>题目</strong>
+                  <span className="tw-muted">{questionItems.length} 题</span>
+                </div>
+                <div className="paper-question-pane-body" ref={questionPaneRef} onMouseUp={captureSelection}>
+                  {questionItems.map((item, index) => (item.options.length ? renderQuestionBlock(item, "", `sq${index}`) : (
+                    <div key={`sq-${item.number}-${index}`} className="paper-question">
+                      <div className="paper-question-stem">
+                        <span className="paper-q-no">{displayQuestionNo(item.number)}.</span>
+                        {" "}
+                        {renderQuestionPart(item.stemParagraph, item.stemStart, item.stemEnd, item.stem, "", "paper-question-text")}
+                        {answerButton(item.number)}
+                      </div>
+                    </div>
+                  )))}
+                </div>
+              </aside>
+            </>
           ) : null}
         </div>
       ) : null}
@@ -1214,24 +1722,25 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
         </div>
       ) : null}
 
-      {selection && section === "reading" ? (
+      {selection && section === "reading" ? createPortal((
         <div
           className="paper-selbar"
           style={{
-            top: Math.max(64, selection.top - 48),
-            left: Math.max(210, Math.min(window.innerWidth - 210, selection.left)),
+            top: Math.max(12, Math.min(window.innerHeight - 56, selection.top - 52)),
+            left: Math.max(150, Math.min(window.innerWidth - 150, selection.left)),
           }}
           role="toolbar"
           aria-label="勾画操作"
           onMouseDown={(event) => event.preventDefault()}
         >
-          <button type="button" className="tw-btn tw-btn-ghost" disabled={busy} onClick={() => addWordMark("new")}>生词</button>
-          <button type="button" className="tw-btn tw-btn-ghost" disabled={busy} onClick={() => addWordMark("rare")}>熟词僻义</button>
-          <button type="button" className="tw-btn tw-btn-ghost" disabled={busy} onClick={() => addWordMark("writing")}>写作词汇</button>
+          <button type="button" disabled={busy} onClick={() => addWordMark("new")}>生词</button>
+          <button type="button" disabled={busy} onClick={() => addWordMark("rare")}>熟词僻义</button>
+          <button type="button" disabled={busy} onClick={() => addWordMark("writing")}>写作词汇</button>
+          <button type="button" disabled={busy} onClick={() => addWordMark("read")}>阅读标记</button>
           <span className="paper-selbar-sep" />
-          <button type="button" className="tw-btn tw-btn-ghost" disabled={busy} onClick={addSentenceMark}>长难句</button>
+          <button type="button" disabled={busy} onClick={addSentenceMark}>长难句</button>
         </div>
-      ) : null}
+      ), document.body) : null}
 
       {floats.map((panel) => (
         <PaperFloatCard
@@ -1247,6 +1756,7 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
             <MarkDetail
               mark={resolveFloatMark(panel)}
               onSaved={onMarkSaved}
+              onChanged={async () => { setNotice("已更新标记分类。"); await refreshBlock(); }}
               onRemoved={async () => { await onMarkRemoved(); closeFloat(panel.id); }}
               onOpenSentence={openSentenceFloat}
             />
@@ -1256,41 +1766,21 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
         </PaperFloatCard>
       ))}
 
-      {answerPop ? createPortal((
+      {answerPop && section === "reading" ? createPortal((
         <div
           className="paper-answer-pop"
-          style={{
-            position: "fixed",
-            left: answerPop.x,
-            top: answerPop.y,
-            zIndex: 2100,
-            width: 300,
-            maxHeight: 260,
-            overflow: "auto",
-            background: "#fff",
-            border: "1px solid #d1d5db",
-            borderRadius: 8,
-            boxShadow: "0 6px 24px rgba(0,0,0,0.16)",
-            padding: 10,
-          }}
+          style={{ left: answerPop.x, top: answerPop.y }}
           onClick={(event) => event.stopPropagation()}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+          <div className="paper-answer-pop-head">
             <strong>第 {answerPop.no} 题</strong>
             <span style={{ flex: 1 }} />
-            <button
-              type="button"
-              aria-label="关闭"
-              onClick={() => setAnswerPop(null)}
-              style={{ border: "none", background: "transparent", fontSize: 16, cursor: "pointer" }}
-            >
-              ×
-            </button>
+            <button type="button" aria-label="关闭" className="paper-answer-pop-close" onClick={() => setAnswerPop(null)}>×</button>
           </div>
-          <div style={{ fontSize: 13, lineHeight: 1.7 }}>
-            <div>答案：<b style={{ color: "#15803d" }}>{answers[answerPop.no]?.answer}</b></div>
+          <div className="paper-answer-pop-body">
+            <div>答案：<b className="paper-answer-pop-key">{answers[answerPop.no]?.answer}</b></div>
             {answers[answerPop.no]?.analysis
-              ? <div style={{ color: "#4b5563" }}>解析：{answers[answerPop.no].analysis}</div>
+              ? <div className="paper-answer-pop-analysis">解析：{answers[answerPop.no].analysis}</div>
               : <div className="tw-hint">暂无解析</div>}
             {answers[answerPop.no]?.needsReview ? <div className="tw-hint">待核对</div> : null}
           </div>
@@ -1310,7 +1800,18 @@ export default function PaperReader({ paperId, targetParagraphId = "", targetExa
         </div>
       ) : null}
 
-      
+      {markMenu ? (
+        <ContextMenu
+          open
+          x={markMenu.x}
+          y={markMenu.y}
+          items={markMenuItems}
+          onClose={() => setMarkMenu(null)}
+        />
+      ) : null}
+
     </div>
   );
+
+  return fullscreen ? createPortal(content, document.body) : content;
 }

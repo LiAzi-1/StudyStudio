@@ -14,8 +14,6 @@ const categoryNames = {
   major: '专业课'
 };
 
-const categoryOrder = ['math', 'english', 'politics', 'major'];
-
 const toMultipleKeys = (value) => {
   if (Array.isArray(value)) return [...new Set(value.map(v => String(v || '').trim()).filter(Boolean))].sort();
   if (value && typeof value === 'object') return toMultipleKeys(value.userAnswer ?? value.answer ?? '');
@@ -92,12 +90,25 @@ export default function ExamResult({ result, onBack, onRedoWrong, onPracticeWeak
   const [currentIndex, setCurrentIndex] = useState(0);
   const [historyStats, setHistoryStats] = useState(null);
   const [trendData, setTrendData] = useState([]);
+  const [subjects, setSubjects] = useState([]);
   // 主观题自评：{ [questionId]: 'correct' | 'wrong' }，写在纸上的答案由用户自己对答案判定
   // 打开历史记录时从练习记录的 meta 里恢复，避免自评一半退出后又要重评
   const [verdicts, setVerdicts] = useState(() => result?.verdicts || {});
   // AI 批改面板默认收起，点「AI 批改」再展开
   const [showGrader, setShowGrader] = useState(false);
   const { enqueueUnlocks } = useAchievementUnlock();
+
+  // 真实科目列表：分类正确率与标题优先使用项目实际科目名；接口不可用时回退内置四科名。
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const list = await window.openexam?.subject?.list?.();
+        if (alive && Array.isArray(list)) setSubjects(list.filter(Boolean));
+      } catch { /* 科目接口不可用，回退内置名称 */ }
+    })();
+    return () => { alive = false; };
+  }, []);
 
   // 打开对答案：总是从第 1 题开始（之前停在上一题会让人以为「点不动」）
   const openReviewAt = (index) => {
@@ -246,18 +257,27 @@ export default function ExamResult({ result, onBack, onRedoWrong, onPracticeWeak
   const avgTimePerQuestion = totalCount > 0 ? Math.round(timeElapsed / totalCount) : 0;
 
   const level = getScoreLevel(accuracy);
-  const resultTitle = result?.paperTitle || result?.config?.title || (result?.config?.category ? categoryNames[result.config.category] || '专项练习' : '练习完成');
+  // 真实科目名映射：categoryKey / 科目 id 均可映射到科名，缺失时回退内置四科名。
+  const subjectNameByKey = {};
+  subjects.forEach((item) => {
+    if (!item) return;
+    if (item.categoryKey) subjectNameByKey[item.categoryKey] = item.name;
+    if (item.id) subjectNameByKey[item.id] = item.name;
+  });
+  const subjectNameOf = (key) => subjectNameByKey[key] || categoryNames[key] || key;
+  const resultTitle = result?.paperTitle || result?.config?.title || (result?.config?.category ? (subjectNameByKey[result.config.category] || categoryNames[result.config.category] || '专项练习') : '练习完成');
   const resultSubtitle = `${correctCount} 正确 · ${wrongCount} 错误${pendingReviewCount ? ` · ${pendingReviewCount} 待自评` : ''} · ${formatDuration(timeElapsed)}`;
   const historyAccuracy = historyStats?.accuracy || 0;
   const historyDelta = accuracy - historyAccuracy;
   const historyReady = Boolean(historyStats?.totalDone);
 
-  const categoryRows = categoryOrder.map(cat => {
+  // 分类正确率行按实际出现的 q.category 动态生成（不再用固定四科顺序），科目名用真实科目映射。
+  const categoryRows = Object.keys(categoryStats).map(cat => {
     const stat = categoryStats[cat] || { total: 0, correct: 0 };
     const pct = stat.total > 0 ? Math.round((stat.correct / stat.total) * 100) : 0;
     return {
       key: cat,
-      name: categoryNames[cat],
+      name: subjectNameOf(cat),
       total: stat.total,
       correct: stat.correct,
       pct

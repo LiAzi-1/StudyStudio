@@ -76,9 +76,21 @@ export default function RecommendList({ card, fallback = [], onChanged }) {
     act(() => paperApi().recommendAdd({ cardId: card.id, focusKey: card.focus_en || "", en: draftEn, zh: draftZh }), "已添加推荐表达。");
   };
 
-  const pending = items.filter((item) => item.status === "pending");
-  const confirmed = items.filter((item) => item.status === "confirmed");
-  const visible = items.length ? items : fallback;
+  const focus = String(card?.focus_en || "").trim().toLowerCase();
+  // 推荐表达＝短语/近义替换：剔除「词根/同根词」（与中心词同词干）以及“词根：”这类占位
+  const sameRoot = (en) => {
+    const w = String(en || "").trim().toLowerCase();
+    if (!w || /\s/.test(w) || !focus || /\s/.test(focus)) return false;
+    let i = 0;
+    const n = Math.min(w.length, focus.length);
+    while (i < n && w[i] === focus[i]) i += 1;
+    return i >= Math.max(4, n - 2) && w !== focus;
+  };
+  const cleanRec = (list) => (list || []).filter((item) => String(item?.zh || "").trim() !== "词根：" && !sameRoot(item?.en));
+  const pending = cleanRec(items.filter((item) => item.status === "pending"));
+  const confirmed = cleanRec(items.filter((item) => item.status === "confirmed"));
+  const cleanFallback = cleanRec(fallback);
+  const visible = (confirmed.length || pending.length) ? [...confirmed, ...pending] : cleanFallback;
 
   return (
     <section className="tw-section tw-row">
@@ -110,8 +122,8 @@ export default function RecommendList({ card, fallback = [], onChanged }) {
             <button type="button" className="tw-rec-op" onClick={() => act(() => paperApi().recommendDelete({ id: item.id }))}>×</button>
           </span>
         ))}
-        {!items.length && fallback.length ? (
-          fallback.map((item, index) => (
+        {!(confirmed.length || pending.length) && cleanFallback.length ? (
+          cleanFallback.map((item, index) => (
             <span key={`legacy-${index}`} className="tw-chip is-rec tw-rec">
               <span className="tw-rec-en">{item.en}</span>
               {item.zh ? <span className="tw-rec-zh">{item.zh}</span> : null}

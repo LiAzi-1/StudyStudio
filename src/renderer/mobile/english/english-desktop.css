@@ -55,3 +55,33 @@
   flex: 1 1 auto;
   min-height: 0;
 }
+
+/* =========================================================================
+ * 移动端（横屏/平板，复用桌面 UI）触控与响应式适配层
+ * - 只影响移动端复用的 .eh-desktop 作用域，桌面端不受影响
+ * - 加大可点区域、收紧留白、窄屏下复习设置两列自动堆叠
+ * ========================================================================= */
+@media (pointer: coarse) {
+  .eh-desktop .tw-btn { min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
+  .eh-desktop .tw-btn.tw-btn-ghost { min-height: 38px; }
+  .eh-desktop .tw-input,
+  .eh-desktop .tw-learn-field input,
+  .eh-desktop .tw-qs-count input { min-height: 40px; font-size: 16px; }
+  .eh-desktop .tw-qs-option { min-height: 40px; }
+  .eh-desktop .tw-weak-item { padding-top: 10px; padding-bottom: 10px; }
+}
+
+/* 横屏手机等矮视口：压缩上下留白，给内容更多高度 */
+@media (pointer: coarse) and (max-height: 600px) {
+  .eh-desktop .tw-pane { padding-top: 10px; padding-bottom: 14px; }
+  .eh-desktop .tw-learn-card,
+  .eh-desktop .tw-quiz-setup-card { padding: 16px 18px; }
+  .eh-desktop .tw-learn-head { gap: 8px; }
+}
+
+/* 窄横屏：复习设置主副两列改为单列堆叠，抽屉收窄不溢出 */
+@media (pointer: coarse) and (max-width: 980px) {
+  .eh-desktop .tw-learn-grid { grid-template-columns: 1fr; }
+  .eh-desktop .tr-drawer { width: min(92vw, 460px); }
+}
+

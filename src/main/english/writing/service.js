@@ -60,10 +60,11 @@ function findExistingCard(target, focus) {
   return target.prepare(`
     SELECT id, deck_id FROM translation_cards
     WHERE lower(focus_en) = lower(?) AND sense_key = 'default' AND card_kind = 'phrase'
+      AND deck_id IN (SELECT id FROM translation_decks WHERE name = ? AND subject = '英语')
       AND COALESCE(deleted_at, '') = '' AND COALESCE(legacy, 0) = 0
     ORDER BY created_at ASC
     LIMIT 1
-  `).get(focus);
+  `).get(focus, WRITING_DECK);
 }
 
 function deckInfoOf(target, cardId) {
@@ -98,6 +99,7 @@ function addWord({
   // 与阅读标记一致：只有「同时加入词库」才必须填中文释义
   if (toDeck && !hint) return fail('E-WR-002');
   const example = trim(exampleEn) || focus;
+  const materialTag = trim(essayRef) || '写作';
 
   const target = db();
   const translationReview = require('../../translationReview.js');
@@ -118,7 +120,7 @@ function addWord({
             hintZh: hint,
             exampleEn: example,
             category: cat,
-            tag: '写作',
+            tag: materialTag,
             note: trim(note),
             sourceRef: sourceRefOf(essayRef, sentenceLabel),
             origin: 'user',
@@ -129,6 +131,8 @@ function addWord({
           created = !result.duplicate;
         }
         translationReview.setCardStar({ cardId, starred: true });
+        // 多标签：把本篇写作资料名追加到卡片标签
+        try { translationReview.appendCardTag({ cardId, tag: materialTag }); } catch { /* ignore */ }
         deck = deckInfoOf(target, cardId);
       }
 
@@ -182,6 +186,7 @@ function addMarkToDeck({ markId, hintZh, note, category } = {}) {
   const hint = trim(hintZh);
   if (!hint) return fail('E-WR-002');
   const cat = categoryOf(category, mark.category);
+  const materialTag = trim(mark.essay_ref) || '写作';
   const translationReview = require('../../translationReview.js');
 
   try {
@@ -195,6 +200,7 @@ function addMarkToDeck({ markId, hintZh, note, category } = {}) {
         ).get(cardId);
         if (alive) {
           translationReview.setCardStar({ cardId, starred: true });
+          try { translationReview.appendCardTag({ cardId, tag: materialTag }); } catch { /* ignore */ }
           return { ok: true, cardId, deck: deckInfoOf(target, cardId), duplicate: false, alreadyLinked: true };
         }
         cardId = '';
@@ -211,7 +217,7 @@ function addMarkToDeck({ markId, hintZh, note, category } = {}) {
           hintZh: hint,
           exampleEn: trim(mark.context_en) || mark.focus_en,
           category: cat,
-          tag: '写作',
+          tag: materialTag,
           note: trim(note) || trim(mark.note),
           sourceRef: sourceRefOf(mark.essay_ref, mark.sentence_label),
           origin: 'user',
@@ -223,6 +229,7 @@ function addMarkToDeck({ markId, hintZh, note, category } = {}) {
       }
 
       translationReview.setCardStar({ cardId, starred: true });
+      try { translationReview.appendCardTag({ cardId, tag: materialTag }); } catch { /* ignore */ }
       const deck = deckInfoOf(target, cardId);
       target.prepare(
         'UPDATE writing_marks SET card_id = ?, category = ?, note = ?, updated_at = ? WHERE id = ?',
@@ -862,6 +869,227 @@ async function autoImport({ text, sourceDoc = '' } = {}) {
   return { ok: true, imported: false, via, template, quality, backfill };
 }
 
+// ---------------- 资料阅读器（通用讲义结构化 + 导入） ----------------
+// 讲义 ≠ 作文模板：它可能是词组速查、技巧讲解、批改报告等「非句序」结构。
+// structurizeMaterial 用通用规则把任意纯文本拆成 heading / pair / para / note / bilingual 块，
+// 前端 WritingMaterialView 按块渲染，并对英文块提供「跟打」逐字符反馈，融入项目特色机制。
+
+function hasCJK(text) { return /[\u4e00-\u9fa5]/.test(String(text || '')); }
+function isLatinOnly(text) {
+  const value = String(text || '');
+  return /[A-Za-z]/.test(value) && !hasCJK(value);
+}
+
+const MATERIAL_NOTE_RE = /^(注意|说明|例句|例子|低级写法|低分写法|低端写法|错误写法|高级处理|更高级|用法|提示|修改|分析|标签|综合评分|语言|内容|结构|审题|思路|考试类型|作文类型)\s*[:：]/;
+const MATERIAL_REPORT_SECTION_RE = /^(作文批改报告|批改诊断|整体评价|逻辑与结构分析|逐句批改|全文升级版|学生原文|作文题目)/;
+
+function materialLines(text) {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/\u00a0/g, ' ').trim())
+    .filter((line) => line && !/^\[第\d+页\]$/.test(line) && !/^\d{1,3}$/.test(line));
+}
+
+/** 识别标题：返回层级（2/3），0 表示不是标题 */
+function materialHeadingLevel(line) {
+  const text = line.trim();
+  if (text.length > 60) return 0;
+  if (/^第[一二三四五六七八九十百零两]+[组类篇部章节]/.test(text)) return 2;
+  if (/^[一二三四五六七八九十]+、/.test(text)) return 2;
+  if (MATERIAL_REPORT_SECTION_RE.test(text) && text.length <= 24) return 2;
+  if (/^\d+\.\s*/.test(text) && hasCJK(text) && text.length <= 42) return 3;
+  return 0;
+}
+
+/** 通用「散文体」讲义（翻译焚诀 / plus）：标题 + 中英对照 + 段落 + 要点 */
+function structurizeProse(lines) {
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const level = materialHeadingLevel(line);
+    if (level) { blocks.push({ type: 'heading', level, text: line }); i += 1; continue; }
+    if (MATERIAL_NOTE_RE.test(line)) { blocks.push({ type: 'note', text: line }); i += 1; continue; }
+    if (hasCJK(line) && !isLatinOnly(line)) {
+      // 中文行 + 紧随其后的英文行 → 一组中英对照
+      let j = i + 1;
+      const enParts = [];
+      while (j < lines.length) {
+        const next = lines[j];
+        if (isLatinOnly(next) && !materialHeadingLevel(next) && !MATERIAL_NOTE_RE.test(next)) {
+          enParts.push(next);
+          j += 1;
+        } else break;
+      }
+      if (enParts.length) {
+        blocks.push({ type: 'pair', zh: line, en: enParts.join('\n') });
+        i = j;
+        continue;
+      }
+      blocks.push({ type: 'para', text: line });
+      i += 1;
+      continue;
+    }
+    blocks.push({ type: 'para', text: line });
+    i += 1;
+  }
+  return blocks;
+}
+
+/** 作文批改报告体：评分/诊断 + 逐句批改（原句↔修改）*/
+function structurizeReport(lines) {
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const itemMatch = line.match(/^(\d+)\.\s*原句[:：]\s*(.*)$/);
+    if (itemMatch) {
+      blocks.push({ type: 'heading', level: 3, text: `第 ${itemMatch[1]} 句` });
+      blocks.push({ type: 'pair', label: '原句', en: itemMatch[2].trim() });
+      i += 1;
+      while (i < lines.length && /^(分析|修改|标签)[:：]/.test(lines[i])) {
+        const cur = lines[i];
+        if (/^分析[:：]/.test(cur)) blocks.push({ type: 'note', label: '分析', text: cur.replace(/^分析[:：]\s*/, '') });
+        else if (/^修改[:：]/.test(cur)) blocks.push({ type: 'pair', label: '修改', en: cur.replace(/^修改[:：]\s*/, '') });
+        else if (/^标签[:：]/.test(cur)) blocks.push({ type: 'note', label: '标签', text: cur.replace(/^标签[:：]\s*/, '') });
+        i += 1;
+      }
+      continue;
+    }
+    if (MATERIAL_REPORT_SECTION_RE.test(line) && line.length <= 24) {
+      blocks.push({ type: 'heading', level: 2, text: line });
+      i += 1;
+      continue;
+    }
+    if (/^(考试类型|作文类型|综合评分|语言|内容|结构|审题|思路)[:：]/.test(line)) {
+      blocks.push({ type: 'note', text: line });
+      i += 1;
+      continue;
+    }
+    blocks.push({ type: 'para', text: line });
+    i += 1;
+  }
+  return blocks;
+}
+
+function guessMaterialDocType(text) {
+  const source = String(text || '');
+  if (/作文批改报告|逐句批改/.test(source)) return 'correction_report';
+  if (/低级写法|高级处理|更高级/.test(source)) return 'translation_guide';
+  if (/四六级翻译固定搭配|真题出处|第[一二三四五六七八九十]+组/.test(source)) return 'translation_bank';
+  return 'material';
+}
+
+/**
+ * 把任意讲义纯文本结构化——解决「以后资料格式不统一」的问题。
+ * @returns {{kind:'material', docType, title, subtitle, blocks:Array}}
+ */
+function structurizeMaterial(text, { docType = '', title = '' } = {}) {
+  const lines = materialLines(text);
+  const type = trim(docType) || guessMaterialDocType(text);
+  const blocks = type === 'correction_report' ? structurizeReport(lines) : structurizeProse(lines);
+  return {
+    kind: 'material',
+    docType: type,
+    title: trim(title) || lines[0] || '资料讲义',
+    subtitle: '',
+    blocks,
+  };
+}
+
+function normalizeMaterial(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const blocks = (Array.isArray(raw.blocks) ? raw.blocks : [])
+    .filter((block) => block && block.type)
+    .map((block) => {
+      const type = trim(block.type);
+      const out = { type };
+      if (type === 'heading') { out.level = Number(block.level) || 2; out.text = trim(block.text); }
+      else if (type === 'pair') {
+        out.label = trim(block.label);
+        out.zh = trim(block.zh);
+        out.en = String(block.en || '').trim();
+      } else if (type === 'bilingual') { out.en = trim(block.en); out.zh = trim(block.zh); }
+      else if (type === 'note') { out.label = trim(block.label); out.text = trim(block.text); }
+      else { out.text = trim(block.text); }
+      return out;
+    })
+    .filter((block) => block.text || block.en || block.zh);
+  if (!blocks.length) return null;
+  return {
+    kind: 'material',
+    docType: trim(raw.docType) || 'material',
+    title: trim(raw.title) || '资料讲义',
+    subtitle: trim(raw.subtitle),
+    blocks,
+  };
+}
+
+/** 导入资料讲义：payload 直接给结构化块，或给纯文本由 structurizeMaterial 解析；跳过模板 80% 中文门禁 */
+function importMaterial({ title, text, docType, sourceDoc = '', payload } = {}) {
+  let material = null;
+  if (payload && typeof payload === 'object' && Array.isArray(payload.blocks)) {
+    material = normalizeMaterial(payload);
+  } else {
+    const content = trim(text);
+    if (!content) return fail('E-WR-102', '请先粘贴资料文本');
+    material = normalizeMaterial(structurizeMaterial(content, { docType, title }));
+  }
+  if (!material) return fail('E-WR-101', '资料结构为空，无法导入');
+  const target = db();
+  const now = nowIso();
+  material.id = trim(payload && payload.id) || makeId('wmat');
+  const existing = target.prepare('SELECT id FROM writing_templates WHERE id = ?').get(material.id);
+  if (existing) {
+    target.prepare(`
+      UPDATE writing_templates SET title = ?, question_type = 'material', source_doc = ?, payload_json = ?,
+        updated_at = ?, is_deleted = 0 WHERE id = ?
+    `).run(material.title, trim(sourceDoc) || null, JSON.stringify(material), now, material.id);
+  } else {
+    target.prepare(`
+      INSERT INTO writing_templates
+        (id, title, question_type, source_doc, is_builtin, payload_json, is_deleted, created_at, updated_at)
+      VALUES (?, ?, 'material', ?, 0, ?, 0, ?, ?)
+    `).run(material.id, material.title, trim(sourceDoc) || null, JSON.stringify(material), now, now);
+  }
+  return { ok: true, material };
+}
+
+/** 批量导入固定搭配为卡片（进入现有 学习/复习/跟打 流程），按 focus 去重 */
+function importCollocations({ items, deckName } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return fail('E-WR-101', '没有可导入的固定搭配');
+  const target = db();
+  const translationReview = require('../../translationReview.js');
+  const deck = trim(deckName) || '四六级翻译固定搭配';
+  let created = 0; let duplicate = 0; let skipped = 0; let failed = 0;
+  target.transaction(() => {
+    for (const item of list) {
+      const en = trim(item && item.en);
+      const zh = trim(item && item.zh);
+      if (!en || !zh) { skipped += 1; continue; }
+      try {
+        const result = translationReview.addCardFromPaper({
+          deckName: deck,
+          focusEn: en,
+          hintZh: zh,
+          exampleEn: en,
+          category: 'writing',
+          tag: '四六级翻译',
+          note: trim(item && item.source) ? `真题出处：${trim(item.source)}` : '',
+          sourceRef: '写作·四六级翻译固定搭配',
+          origin: 'user',
+          sourceType: 'writing',
+        });
+        if (result && result.cardId) { if (result.duplicate) duplicate += 1; else created += 1; }
+        else failed += 1;
+      } catch { failed += 1; }
+    }
+  });
+  return { ok: true, deck, total: list.length, created, duplicate, skipped, failed };
+}
+
 module.exports = {
   WRITING_DECK,
   CATEGORY_LABELS,
@@ -880,4 +1108,8 @@ module.exports = {
   addMarkToDeck,
   listMarks,
   removeWord,
+  structurizeMaterial,
+  normalizeMaterial,
+  importMaterial,
+  importCollocations,
 };

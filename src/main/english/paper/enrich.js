@@ -387,6 +387,65 @@ async function translateSentence({ text, word = '' } = {}) {
   }
 }
 
+/**
+ * 批量翻译一组英文例句，并做「按句」持久缓存（exampleZhCache）。
+ *
+ * 场景：内置词库的词典例句本身只有英文（剑桥解析只抓了英文），单词卡上就没有译文。
+ * 这里按句「翻过才译、译一次永久存」：同一句英文无论在哪个单词/哪本词库出现，都只花一次 AI 成本。
+ *
+ * - 先查缓存命中直接返回，未命中的才调 AI；
+ * - 有并发上限（默认 3），失败的不写缓存、返回 zh:''，下次再试；
+ * - 一次批处理结束后统一 flush，避免每句都重写磁盘。
+ *
+ * @param {{ items?: Array<{en?:string,text?:string,zh?:string}>, word?: string, limit?: number, concurrency?: number }} options
+ * @returns {Promise<Array<{text:string, zh:string}>>} 与输入顺序一致
+ */
+async function translateSentences({ items = [], word = '', limit = 8, concurrency = 3 } = {}) {
+  const exampleZhCache = require('./exampleZhCache.js');
+  const list = (Array.isArray(items) ? items : [])
+    .map((item) => normalizeText(typeof item === 'string' ? item : (item && (item.en || item.text))))
+    .filter(Boolean)
+    .slice(0, Math.max(1, limit));
+  if (!list.length) return [];
+
+  // 已有译文（缓存或传入）先占位，未命中的进待译队列
+  const results = list.map((text) => ({ text, zh: '' }));
+  const pending = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const cached = exampleZhCache.get(list[i]);
+    if (cached) results[i].zh = cached;
+    else pending.push(i);
+  }
+  if (!pending.length) return results;
+
+  const settings = (() => { try { return ctx.getSettings ? ctx.getSettings() : null; } catch { return null; } })();
+  const status = (() => {
+    try { return (ctx.aiStatus ? ctx.aiStatus(settings) : null) || { available: false }; } catch { return { available: false }; }
+  })();
+  // 未配置 AI 就别空转，直接返回已命中的（其余 zh 为空）
+  if (!status.available || !ctx.aiComplete) return results;
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < pending.length) {
+      const idx = pending[cursor];
+      cursor += 1;
+      const text = list[idx];
+      try {
+        const res = await translateSentence({ text, word });
+        if (res && res.ok && res.zh) {
+          results[idx].zh = res.zh;
+          exampleZhCache.put(text, res.zh);
+        }
+      } catch { /* 单句失败不影响其它句 */ }
+    }
+  };
+  const size = Math.min(Math.max(1, concurrency), pending.length);
+  await Promise.all(Array.from({ length: size }, worker));
+  try { exampleZhCache.flush(); } catch { /* 落盘失败不影响本次返回 */ }
+  return results;
+}
+
 module.exports = {
   SYSTEM_PROMPT,
   TRANSLATE_PROMPT,
@@ -394,6 +453,7 @@ module.exports = {
   attach,
   enrichWord,
   translateSentence,
+  translateSentences,
   normalizeResult,
   normalizeExamples,
   normalizeRoots,

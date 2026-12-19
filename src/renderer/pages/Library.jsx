@@ -72,7 +72,7 @@ export default function Library({
         <div className="library-heading">
           <button type="button" className="materials-back" onClick={onBack}>← 返回科目</button>
           <div className="materials-eyebrow">资料与题库</div>
-          <h1>{activeSubject?.name || "学习资料"}</h1>
+          <h1>{activeSubject?.name || (activePractice ? "题库练习" : "学习资料")}</h1>
           <p>资料与题库共用当前科目；切换标签不会离开该科目。</p>
         </div>
         {activeSubject ? (

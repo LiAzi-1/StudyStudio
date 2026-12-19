@@ -34,8 +34,8 @@ export function installTranslationReviewBridge() {
     'listDecks', 'listTags', 'listCards', 'listCardsPage', 'getQueue', 'getStats',
     'submitReview', 'getWrongBook', 'resetWrongCount', 'resetSubject', 'getCategoryStats', 'setCategory',
     'setStar', 'updateCard', 'deleteCard', 'reclassify', 'aiStatus', 'aiEnrich',
-    'candidates', 'confirmCandidates', 'purgeLegacy', 'rebuild', 'importFile', 'importPath',
-    'getViewPosition', 'setViewPosition',
+    'candidates', 'confirmCandidates', 'rebuild', 'importFile', 'importPath',
+    'getViewPosition', 'setViewPosition', 'setMastered',
   ].forEach((name) => { tr[name] = fn(name); });
 
   tr.template = {
@@ -81,6 +81,7 @@ export function installTranslationReviewBridge() {
     resume: fn('quiz.resume'),
     recordTyping: fn('quiz.recordTyping'),
     listTyped: fn('quiz.listTyped'),
+    match: fn('quiz.match'),
   };
   tr.paper = {
     importFile: fn('paper.importFile'),

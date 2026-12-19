@@ -1,0 +1,175 @@
+/* ============================================================================
+   StudyStudio · 移动端纸感手绘皮肤
+   ----------------------------------------------------------------------------
+   手机 / 平板子系统使用一套独立的 --m-* 令牌（见 theme.css，默认深色、
+   data-theme="light" 切浅色）。本文件在全部 mobile CSS 之后加载，仅重定义
+   --m-* 令牌与少量基底/字体/阴影，把整体外观统一到「奶油纸底 + 墨棕描边 +
+   草绿蜜黄点缀 + 贴纸硬投影」的手绘纸感语言，不改动任何布局结构。
+
+   色板与桌面 paper-theme.css 对齐：
+     · 浅色 = 米黄纸画布 #ece1c9 / 纸卡 #fdf9ee
+     · 深色 = 墨青夜幕 #0e1317 / 纸卡 #161f26
+   ============================================================================ */
+
+:root {
+  /* —— 手绘字体 —— */
+  --m-hand: "YouYuan", "幼圆", "STYuanti", "华文圆体", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --m-paper-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
+
+  /* —— 画布与表面（深色 / 墨青夜幕） —— */
+  --m-bg: #0e1317;
+  --m-bg-soft: #0b1014;
+  --m-card: #161f26;
+  --m-card-2: #1c2830;
+  --m-card-elevated: #1f2c35;
+  --m-line: #2a3a43;
+  --m-line-strong: #3a4d58;
+
+  /* —— 文本 —— */
+  --m-text: #e8f1ee;
+  --m-muted: #9db2ae;
+  --m-muted-2: #7d928f;
+
+  /* —— 主色：玉青 —— */
+  --m-accent: #6fc9a0;
+  --m-accent-deep: #93dfbc;
+  --m-accent-soft: rgba(111, 201, 160, 0.15);
+  --m-accent-line: rgba(111, 201, 160, 0.34);
+  --m-accent-glow: rgba(111, 201, 160, 0.35);
+  --m-on-accent: #0c1a15;
+  --m-green: #6fc9a0;
+  --m-amber: #eac36b;
+  --m-red: #e8927c;
+  --m-sky: #8fbdd4;
+  --m-violet: #b1a3ea;
+  --m-warning: #eac36b;
+
+  --m-success-soft: rgba(111, 201, 160, 0.15);
+  --m-warning-soft: rgba(234, 195, 107, 0.16);
+  --m-warning-line: rgba(234, 195, 107, 0.30);
+  --m-danger-soft: rgba(232, 146, 124, 0.16);
+  --m-danger-line: rgba(232, 146, 124, 0.30);
+  --m-sky-soft: rgba(143, 189, 212, 0.16);
+  --m-violet-soft: rgba(177, 163, 234, 0.16);
+  --m-neutral-soft: rgba(214, 232, 226, 0.06);
+
+  /* —— 结构层 —— */
+  --m-overlay: rgba(18, 26, 32, 0.92);
+  --m-track: rgba(214, 232, 226, 0.08);
+  --m-panel-grad: linear-gradient(160deg, #1f2c35, #111920);
+  --m-avatar-grad: linear-gradient(135deg, #6fc9a0, #4a9b7a);
+  --m-avatar-ink: #0c1a15;
+  --m-shadow: 0 4px 0 rgba(0, 0, 0, 0.3), 0 16px 30px rgba(0, 0, 0, 0.42);
+
+  /* —— 墨线 / 落影通道（深色下为冷调浅线与纯黑） —— */
+  --m-ink-rgb: 214, 232, 226;
+  --m-shadow-rgb: 0, 0, 0;
+
+  /* —— 字体替换：标题走手写圆体 —— */
+  --m-display: var(--m-hand);
+  --m-serif: var(--m-hand);
+  --m-sans: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* —— 投影：贴纸硬边 + 柔和落影 —— */
+  --m-elevation-1: 0 2px 0 rgba(0, 0, 0, 0.14), 0 6px 14px rgba(0, 0, 0, 0.28);
+  --m-elevation-2: 3px 3px 0 rgba(0, 0, 0, 0.22), 0 14px 28px rgba(0, 0, 0, 0.36);
+  --m-elevation-3: 4px 4px 0 rgba(0, 0, 0, 0.24), 0 22px 44px rgba(0, 0, 0, 0.44);
+  --m-focus-ring: 0 0 0 3px rgba(111, 201, 160, 0.28);
+}
+
+:root[data-theme="light"] {
+  /* —— 画布与表面（浅色 / 奶油纸） —— */
+  --m-bg: #ece1c9;
+  --m-bg-soft: #e9dfc7;
+  --m-card: #fdf9ee;
+  --m-card-2: #f4ead3;
+  --m-card-elevated: #fffdf7;
+  --m-line: #e3d3b3;
+  --m-line-strong: #d8c6a3;
+
+  /* —— 文本 —— */
+  --m-text: #3d3226;
+  --m-muted: #8b7a61;
+  --m-muted-2: #a8987c;
+
+  /* —— 主色：草叶绿 —— */
+  --m-accent: #6d9560;
+  --m-accent-deep: #4f7444;
+  --m-accent-soft: rgba(109, 149, 96, 0.13);
+  --m-accent-line: rgba(109, 149, 96, 0.34);
+  --m-accent-glow: rgba(109, 149, 96, 0.35);
+  --m-on-accent: #ffffff;
+  --m-green: #6d9560;
+  --m-amber: #d8a23f;
+  --m-red: #cf7057;
+  --m-sky: #7fa0b4;
+  --m-violet: #9789c9;
+  --m-warning: #d8a23f;
+
+  --m-success-soft: rgba(109, 149, 96, 0.13);
+  --m-warning-soft: rgba(216, 162, 63, 0.15);
+  --m-warning-line: rgba(216, 162, 63, 0.32);
+  --m-danger-soft: rgba(207, 112, 87, 0.14);
+  --m-danger-line: rgba(207, 112, 87, 0.30);
+  --m-sky-soft: rgba(127, 160, 180, 0.15);
+  --m-violet-soft: rgba(151, 137, 201, 0.15);
+  --m-neutral-soft: rgba(var(--m-ink-rgb), 0.05);
+
+  /* —— 结构层 —— */
+  --m-overlay: rgba(253, 249, 238, 0.92);
+  --m-track: rgba(var(--m-ink-rgb), 0.08);
+  --m-panel-grad: linear-gradient(160deg, #fffdf7, #f6edd9);
+  --m-avatar-grad: linear-gradient(135deg, #6d9560, #4f7444);
+  --m-avatar-ink: #ffffff;
+  --m-shadow: 0 4px 0 rgba(var(--m-ink-rgb), 0.07), 0 16px 30px rgba(var(--m-shadow-rgb), 0.10);
+
+  /* —— 墨线 / 落影通道（浅色为墨棕与暖棕落影） —— */
+  --m-ink-rgb: 74, 58, 42;
+  --m-shadow-rgb: 120, 90, 50;
+
+  /* —— 投影：贴纸硬边 + 柔和落影 —— */
+  --m-elevation-1: 0 2px 0 rgba(var(--m-ink-rgb), 0.06), 0 6px 14px rgba(var(--m-shadow-rgb), 0.08);
+  --m-elevation-2: 3px 3px 0 rgba(var(--m-ink-rgb), 0.10), 0 14px 26px rgba(var(--m-shadow-rgb), 0.12);
+  --m-elevation-3: 4px 4px 0 rgba(var(--m-ink-rgb), 0.12), 0 22px 44px rgba(var(--m-shadow-rgb), 0.16);
+  --m-focus-ring: 0 0 0 3px rgba(109, 149, 96, 0.28);
+}
+
+/* ───────────────────────── 基底纸纹 ───────────────────────── */
+html,
+body,
+#mobile-root {
+  background-color: var(--m-bg);
+}
+
+body {
+  background-image:
+    radial-gradient(circle at 14% 4%, rgba(255, 255, 255, 0.28), transparent 42%),
+    radial-gradient(circle at 88% 96%, rgba(109, 149, 96, 0.10), transparent 46%),
+    var(--m-paper-noise);
+  background-attachment: fixed;
+}
+
+:root[data-theme="light"] body {
+  background-image:
+    radial-gradient(circle at 14% 4%, rgba(255, 255, 255, 0.55), transparent 42%),
+    radial-gradient(circle at 88% 96%, rgba(109, 149, 96, 0.10), transparent 46%),
+    var(--m-paper-noise);
+}
+
+/* 手写感：顶栏品牌与各级标题统一走圆体（--m-display 已指向手写字体） */
+.m-header h1,
+.m-topbar .m-brand b,
+.m-title,
+.m-section-title,
+.m-sheet-title,
+.m-card-title {
+  letter-spacing: 0.015em;
+}
+
+/* 顶栏右上角状态行原为绝对定位，会与「主题/搜索/通知」按钮重叠；
+   移到按钮组左侧的空白处并垂直居中于 54px 顶栏，避免遮挡。 */
+.t-status {
+  top: 21px;
+  right: 162px;
+}
+

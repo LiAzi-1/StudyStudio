@@ -31,6 +31,15 @@ const MODE_LABELS = {
   poleZero: '零极点图',
 };
 
+// 共用同一 tf 的五个频域/时域图，可在同一道题内自由切换视图（本地重算，零 token）
+const CHART_MODE_OPTIONS = [
+  { value: 'bode', label: '伯德图' },
+  { value: 'nyquist', label: '奈奎斯特图' },
+  { value: 'rootLocus', label: '根轨迹' },
+  { value: 'step', label: '阶跃响应' },
+  { value: 'poleZero', label: '零极点图' },
+];
+
 const GRAPH_MODES = ['block', 'signalFlow'];
 
 function signature(graph) {
@@ -154,7 +163,7 @@ function BlockPanel({ ir, result, compact, onIrChange, onSolve }) {
   }
 }
 
-function ChartPanel({ mode, ir, result, compact, onIrChange }) {
+function ChartPanel({ mode, ir, result, compact, onIrChange, onModeChange }) {
   const diagram = result?.diagram
     ? { ...result.diagram, approx: Boolean(result.approx) }
     : null;
@@ -174,6 +183,39 @@ function ChartPanel({ mode, ir, result, compact, onIrChange }) {
   })();
   return (
     <div className="control-diagram" style={{ display: 'grid', gap: 10 }}>
+      {onModeChange ? (
+        <div
+          role="tablist"
+          aria-label="切换图形类型"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 4, border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface-soft)', width: 'fit-content' }}
+        >
+          {CHART_MODE_OPTIONS.map((option) => {
+            const active = option.value === mode;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => { if (!active) onModeChange(option.value); }}
+                style={{
+                  padding: '5px 12px',
+                  borderRadius: 8,
+                  border: 'none',
+                  cursor: active ? 'default' : 'pointer',
+                  fontSize: 12,
+                  fontWeight: active ? 600 : 400,
+                  color: active ? '#fff' : 'var(--muted)',
+                  background: active ? 'var(--accent)' : 'transparent',
+                  transition: 'background 120ms, color 120ms',
+                }}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {chart}
       {!compact ? (
         <>
@@ -199,7 +241,7 @@ function ChartPanel({ mode, ir, result, compact, onIrChange }) {
   );
 }
 
-export default function ControlDiagram({ ir, result, compact = false, editable = false, onIrChange, onSolve }) {
+export default function ControlDiagram({ ir, result, compact = false, editable = false, onIrChange, onSolve, onModeChange }) {
   if (!ir) {
     return <div style={{ padding: 20, fontSize: 12, color: 'var(--muted)' }}>还没有结构化结果：先识别题干或图片。</div>;
   }
@@ -208,5 +250,5 @@ export default function ControlDiagram({ ir, result, compact = false, editable =
   if (GRAPH_MODES.includes(mode)) {
     return <BlockPanel ir={ir} result={result} compact={compact} onIrChange={onIrChange} onSolve={onSolve} />;
   }
-  return <ChartPanel mode={mode} ir={ir} result={result} compact={compact} onIrChange={onIrChange} />;
+  return <ChartPanel mode={mode} ir={ir} result={result} compact={compact} onIrChange={onIrChange} onModeChange={onModeChange} />;
 }

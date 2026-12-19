@@ -22,7 +22,9 @@ const KEYWORD_SECTION = [
 ];
 
 const PAGE_NUMBER = /^[-—–]?\s*\d{1,3}\s*[-—–]?$/;
-const QUESTION_PATTERN = /^\s*(?:\((\d{1,3})\)|(\d{1,3})[.、)])\s+|^\s*(?:section\s+[a-d]|part\s+[ivx]+|passage\s+[a-d])\b/i;
+// 真实 PDF 常把题号与题干粘连（36.Jackson / 46.What）：分隔符后无空格时，
+// 仅在后接大写字母或左括号时才认作题号，避免把小数（3.5）与日期（2024.6）误判。
+const QUESTION_PATTERN = /^\s*(?:\((\d{1,3})\)|(\d{1,3})(?:[.、)]\s+|[.、)](?=[A-Z(])))|^\s*(?:section\s+[a-d]|part\s+[ivx]+|passage\s+[a-d])\b/i;
 const BLOCK_TITLE = null;
 
 function blockTitleOf(text) {

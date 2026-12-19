@@ -10,6 +10,7 @@ const { matchPaper } = require('./migrate.js');
 
 const PREFIX = '真题卷 · ';
 const LEGACY_DECK = '真题卷';
+const READING_DECK = '阅读词汇';
 const SUBJECT = '英语';
 const MAX_NAME = 60;
 const PREVIEW_TTL = 10 * 60 * 1000;
@@ -109,6 +110,23 @@ function findPaperDeck(paperId) {
     WHERE paper_id = ? AND deck_kind = 'paper'
     LIMIT 1
   `).get(String(paperId || ''));
+}
+
+/**
+ * 阅读词汇：真题卷标记统一汇入的固定词库（不再按卷分库）。
+ * 只按名+科目查/建，避免和历史同名 manual 词库重复。
+ */
+function ensureReadingDeck() {
+  const target = db();
+  const existing = target.prepare(
+    'SELECT * FROM translation_decks WHERE name = ? AND subject = ? ORDER BY created_at ASC LIMIT 1',
+  ).get(READING_DECK, SUBJECT);
+  if (existing) return existing;
+  const now = nowIso();
+  const deckId = makeId('trdeck');
+  target.prepare('INSERT INTO translation_decks (id, name, subject, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(deckId, READING_DECK, SUBJECT, now, now);
+  return target.prepare('SELECT * FROM translation_decks WHERE id = ?').get(deckId);
 }
 
 function linkPaperDeck(paperId, deckId) {
@@ -471,6 +489,8 @@ function splitBatches({ limit = 20 } = {}) {
 module.exports = {
   nameForPaper,
   ensureForPaper,
+  ensureReadingDeck,
+  READING_DECK,
   renamePaper,
   removeDeck,
   detachPaperDeck,

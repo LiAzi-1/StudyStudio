@@ -12,8 +12,8 @@ const MAX_TEXT_CHARS = 2000;
 
 // 计算算法版本：求解规则变化（电压源符号、角度单位、变比方向、分步快照等）时递增。
 // 旧的 question_analysis_cache / 等值结果据此标记 stale，提示用户重算。
-// 新增 control 引擎不改变既有四个引擎的任何输出，因此保持 2，不递增。
-const ANALYSIS_VERSION = 2;
+// 3：相量定性题改为 6 张逐步叠加图，且主图加入「调节前(虚)/调节后(实)」对比相量——输出结构变化，需重算旧缓存。
+const ANALYSIS_VERSION = 3;
 
 const ENGINE_IDS = ['circuit', 'one-line', 'phasor', 'powerSystem', 'control', 'math'];
 const INPUT_IDS = ['questionText', 'questionImage', 'handwritingPhoto'];

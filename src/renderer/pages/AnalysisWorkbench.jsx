@@ -8,6 +8,7 @@ import { readFileAsBase64, MAX_ASSISTANT_IMAGES } from '../utils/imageInput.js';
 import { svgToPngDataUrl } from '../utils/captureSvg.js';
 import FigureNoteDialog from '../components/FigureNoteDialog.jsx';
 import LectureView, { stripFigureAnchors } from '../components/LectureView.jsx';
+import Button from '../components/ui/Button.jsx';
 
 import {
   circuitFromPowerIr,
@@ -27,17 +28,6 @@ import {
  *   代码确定性计算 → 模型只做讲解。
  * 所有数值都来自 `plugins:solve` 的返回，界面不自己算。
  */
-
-const BTN = (primary) => ({
-  border: primary ? '1px solid var(--accent)' : '1px solid var(--line)',
-  background: primary ? 'var(--accent)' : 'var(--surface)',
-  color: primary ? '#fff' : 'var(--text)',
-  borderRadius: 8,
-  padding: '7px 12px',
-  fontSize: 12,
-  fontWeight: 600,
-  cursor: 'pointer',
-});
 
 const CARD = {
   border: '1px solid var(--line)',
@@ -362,6 +352,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
   const diagramContextRef = useRef('');
   // AI 答疑补充到图上的相量 / 轨迹
   const [aiOverlay, setAiOverlay] = useState(null);
+  // 跨插件视图：本学科其它「已启用的解题工作台插件」
+  const [switchPlugins, setSwitchPlugins] = useState([]);
   const fileRef = useRef(null);
   const autoRan = useRef(false);
   const textRef = useRef(text);
@@ -406,6 +398,42 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
     })();
     return () => { alive = false; };
   }, [pluginId]);
+
+  // 跨插件视图：列出本学科其它「已启用的解题工作台插件」，用于同一道题换插件再看一遍
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const subjectId = String(seed?.subjectId || '').trim();
+      const api = window.openexam?.plugins;
+      if (!subjectId || !api?.forSubject) { setSwitchPlugins([]); return; }
+      try {
+        const res = await api.forSubject(subjectId);
+        const list = (res?.plugins || [])
+          .filter((p) => {
+            const modes = Array.isArray(p?.entry?.modes) ? p.entry.modes : [(p?.kind || 'analysis') === 'practice' ? 'tab' : 'workbench'];
+            return modes.includes('workbench') && (p?.engines || []).length && p?.enabled !== false;
+          })
+          .map((p) => ({ id: p.id, name: p.name || p.id }));
+        if (alive) setSwitchPlugins(list);
+      } catch {
+        if (alive) setSwitchPlugins([]);
+      }
+    })();
+    return () => { alive = false; };
+  }, [seed?.subjectId]);
+
+  // 可选视图插件：当前插件 + 本学科其它工作台插件 + 判题候选（去重）
+  const viewPluginOptions = useMemo(() => {
+    const map = new Map();
+    const push = (id, name) => {
+      const key = String(id || '').trim();
+      if (key && !map.has(key)) map.set(key, name || key);
+    };
+    push(pluginId, plugin?.name);
+    (switchPlugins || []).forEach((item) => push(item.id, item.name));
+    (Array.isArray(classification?.candidates) ? classification.candidates : []).forEach((candidate) => push(candidate.pluginId, candidate.name));
+    return Array.from(map, ([id, name]) => ({ id, name }));
+  }, [pluginId, plugin?.name, switchPlugins, classification]);
 
   /** 求解成功后立即把结果并入发起会话；不依赖后续渲染或用户继续聊天 */
   const persistSessionAnalysis = useCallback((resultValue, irValue, explanationValue = explanationRef.current) => {
@@ -545,7 +573,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
       setDirty(false);
       // 求解成功即绑定会话 + 按题目落缓存：
       // 即使用户不再回对话继续聊天，这道题也已经记录；同一道题再打开时直接复用
-      if (res.result?.ok) writeQuestionCache(nextIr, res.result);
+      // viewOnly（同插件视图切换）只重算当前视图，不改写缓存 / 不重复同步会话。
+      if (res.result?.ok && !options.viewOnly) writeQuestionCache(nextIr, res.result);
       if (options.explain) {
         // 不做自动讲解：讲解是一次额外模型调用，由用户决定
       }
@@ -643,6 +672,19 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
       writeQuestionCache({ ...next, phase: 'original' }, { ok: true, phase: 'original', summary: [], steps: [] }, undefined, true);
     }
   }, [phase, writeQuestionCache]);
+
+  /**
+   * 同插件视图切换：控制类五个频域/时域图（伯德/奈氏/根轨迹/阶跃/零极点）共用同一 tf，
+   * 切换只需改 ir.mode 并本地重算，零 token。只改当前视图、不改写缓存，
+   * 保证缓存里「识别时的模式 + 结果」始终一致，避免重开时图与模式对不上。
+   */
+  const switchControlMode = useCallback((nextMode) => {
+    if (!ir || ir.kind !== 'control' || !ir.tf || !nextMode) return;
+    if (String(nextMode) === String(ir.mode)) return;
+    const nextIr = { ...ir, mode: nextMode };
+    setIr(nextIr);
+    solve(nextIr, { viewOnly: true });
+  }, [ir, solve]);
 
   /** 用户确认原题图无误：锁定原件，之后才能做等量变换 */
   const confirmOriginal = useCallback(() => {
@@ -772,6 +814,18 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
             && !transformed.equivalentSymbols;
           const keepOriginalOnly = onlyOriginal || staleTransform;
           const cachedIr = keepOriginalOnly ? cachedOriginal : (migrate(transformed) || cachedOriginal);
+          // 相量 / 控制 / 电路等非电力系统缓存：算法版本升级后，直接用原识别 IR 在本机免费重算，
+          // 避免打开时仍显示旧版本的图（用户会误以为没修好）。重算不重新识图、不花模型 token。
+          if (cacheStale && !keepOriginalOnly && cachedIr && cachedIr.kind !== 'powerSystem') {
+            setIr(cachedIr);
+            setOriginalIr(null);
+            setDirty(false);
+            await solve(cachedIr);
+            setExplanation(String(cache.analysis?.explanation || ''));
+            setCacheNote('计算规则已更新：已用原识别结果在本机重新计算（未重新识图、未花模型 token）。');
+            if (!readStoredAnalysisView(uiMemoryKey)) setViewMode('lecture');
+            return;
+          }
           setIr(cachedIr);
           if (cachedOriginal?.kind === 'powerSystem') {
             aiBaseCircuitRef.current = cachedOriginal.circuit
@@ -849,6 +903,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
             question: caseQuestion,
             settings: currentSettings(),
             figures,
+            subjectId: seed?.subjectId || '',
           });
           texts.push(res?.success ? (res.text || '') : '');
         }
@@ -866,6 +921,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
         question: text,
         settings: currentSettings(),
         figures,
+        subjectId: seed?.subjectId || '',
       });
       if (!res?.success) {
         setExplainError(res?.error || '讲解生成失败');
@@ -877,7 +933,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
     } finally {
       setBusy('');
     }
-  }, [pluginId, ir, result, text, writeQuestionCache, originalIr, caseResults, writeMultiCaseCache]);
+  }, [pluginId, ir, result, text, writeQuestionCache, originalIr, caseResults, writeMultiCaseCache, seed?.subjectId]);
 
   /** 拖动滑块：用当前倍数重算一张示意相量图（不覆盖主结果与会话缓存） */
   const runSweep = useCallback((value) => {
@@ -1282,6 +1338,17 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
     const prompt = `把这次「${name}」的解题讲义记入答疑笔记。写之前先说明：写到哪个科目的哪篇笔记（新建还是追加）、用什么标题、正文会写哪些内容；等我确认后再写入，不要直接写。\n\n【讲义内容】\n${body}`;
     onAskInChat(prompt);
   }, [onAskInChat, plugin, pluginId, isMultiCase, caseSections, explanation]);
+  // 讲义段落级追问 / 补图：把这一段原文交给 AI 助教在对话里继续问，复用答疑与教材上下文
+  const askLectureParagraph = useCallback((paragraph, mode) => {
+    if (!onAskInChat) return;
+    const body = stripFigureAnchors(String(paragraph || '')).trim().slice(0, 800);
+    if (!body) return;
+    const name = plugin?.name || pluginId;
+    const prompt = mode === 'figure'
+      ? `这是「${name}」讲义里的一段，我想给它补一张图来帮助理解：\n\n「${body}」\n\n请结合本学科教材，指出这里适合配什么图（优先给教材原图），并说明图里要表达的关键关系；如果确实不适合配图，也直接讲清楚。`
+      : `针对「${name}」讲义里的这一段，我还想再听你讲细一点：\n\n「${body}」\n\n请结合上下文把这段讲透（概念、为什么、易错点）。`;
+    onAskInChat(prompt);
+  }, [onAskInChat, plugin, pluginId]);
   const stepEntries = useMemo(() => (result?.steps || [])
     .map((step, index) => ({ step, index }))
     .filter(({ step }) => step?.diagram), [result]);
@@ -1430,9 +1497,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     {activeEntry ? '' : ` · 共 ${isQualitative ? ((sweepActive ? sweepResult : result)?.phasors || ir.phasors || []).length : isPhasor ? (ir.phasors || []).length : ((ir.elements || []).length || (ir.buses || []).length)} 个`}
                   </span>
                   <div className="analysis-card-actions">
-                    <button
-                      type="button"
-                      style={BTN(false)}
+                    <Button
+                      variant="secondary"
                       disabled={!ir}
                       title="把当前图存成图片并插入到某篇笔记"
                       onClick={async () => {
@@ -1443,9 +1509,9 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                           setWarning(err?.message || '导出图失败');
                         }
                       }}
-                    >存为笔记图片</button>
+                    >存为笔记图片</Button>
                     {activeEntry ? (
-                      <button type="button" style={BTN(false)} onClick={() => selectStep(null)}>回到最终图</button>
+                      <Button variant="secondary" onClick={() => selectStep(null)}>回到最终图</Button>
                     ) : null}
                   </div>
                 </div>
@@ -1458,9 +1524,9 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                         <span className="analysis-card-hint" style={{ flex: '1 1 260px' }}>
                           首轮只还原题目原图：请对照原题检查元件、参数、位置与连线。图中 ⚠ 表示识别置信度较低；确认无误后再进入等量变换。
                         </span>
-                        <button type="button" style={BTN(true)} disabled={busy === 'extract'} onClick={confirmOriginal}>
+                        <Button variant="primary" disabled={busy === 'extract'} onClick={confirmOriginal}>
                           确认原图正确
-                        </button>
+                        </Button>
                       </>
                     ) : (
                       <>
@@ -1509,20 +1575,20 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                           {phase === 'locked' ? (
                             <>
-                              <button type="button" style={BTN(false)} onClick={backToRestore}>返回修改原图</button>
-                              <button type="button" style={BTN(false)} disabled={busy === 'transform' || busy === 'solution'} onClick={runTransform}>
+                              <Button variant="secondary" onClick={backToRestore}>返回修改原图</Button>
+                              <Button variant="secondary" disabled={busy === 'transform' || busy === 'solution'} onClick={runTransform}>
                                 {busy === 'transform' ? '换算中…' : '仅本地基准换算'}
-                              </button>
-                              <button type="button" style={BTN(true)} disabled={busy === 'transform' || busy === 'solution'} onClick={runPowerSolution}>
+                              </Button>
+                              <Button variant="primary" disabled={busy === 'transform' || busy === 'solution'} onClick={runPowerSolution}>
                                 {busy === 'solution' ? '解题中…' : '按题目等效变换解题'}
-                              </button>
+                              </Button>
                             </>
                           ) : (
                             <>
-                              <button type="button" style={BTN(false)} onClick={backToRestore}>回到原图</button>
-                              <button type="button" style={BTN(true)} disabled={busy === 'solution'} onClick={runPowerSolution}>
+                              <Button variant="secondary" onClick={backToRestore}>回到原图</Button>
+                              <Button variant="primary" disabled={busy === 'solution'} onClick={runPowerSolution}>
                                 {busy === 'solution' ? '解题中…' : '重新解题'}
-                              </button>
+                              </Button>
                             </>
                           )}
                         </div>
@@ -1533,9 +1599,9 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                       <span className="analysis-card-hint" style={{ flex: '1 1 240px' }}>
                         图由本机按结构化结果绘制，可直接在图上拖动元件修正位置。
                       </span>
-                      <button type="button" style={{ ...BTN(true), opacity: busy === 'solve' ? 0.6 : 1 }} disabled={busy === 'solve'} onClick={() => solve(ir)}>
+                      <Button variant="primary" style={{ opacity: busy === 'solve' ? 0.6 : 1 }} disabled={busy === 'solve'} onClick={() => solve(ir)}>
                         {busy === 'solve' ? '计算中…' : dirty ? '重新计算（有修改）' : '重新计算'}
-                      </button>
+                      </Button>
                     </>
                   )}
                 </div>
@@ -1545,7 +1611,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                   </div>
                 ) : (
                   <div style={{ border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface-soft)', overflow: 'hidden', width: '100%' }}>
-                    <AnalysisDiagram ir={displayIr} result={displayResult} onIrChange={handleIrChange} onSolve={solve} editable={isPower && phase === 'restore' && !activeStep} />
+                    <AnalysisDiagram ir={displayIr} result={displayResult} onIrChange={handleIrChange} onSolve={solve} onModeChange={switchControlMode} editable={isPower && phase === 'restore' && !activeStep} />
                   </div>
                 )}
                 {isPhasor ? <PhasorFigureLegend ir={displayIr} result={displayResult} /> : null}
@@ -1562,11 +1628,11 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                       <span style={{ fontSize: 11, color: 'var(--muted)' }}>
                         当前 ×{Number(sweepValue ?? slider.value ?? 1).toFixed(2)} {slider.unit || ''}
                       </span>
-                      <button
-                        type="button"
-                        style={{ ...BTN(false), marginLeft: 'auto', padding: '3px 9px', fontSize: 11 }}
+                      <Button
+                        variant="secondary"
+                        style={{ marginLeft: 'auto', padding: '3px 9px', fontSize: 11 }}
                         onClick={() => handleSweepChange(slider.value ?? 1)}
-                      >回到默认点</button>
+                      >回到默认点</Button>
                     </div>
                     <input
                       type="range"
@@ -1610,7 +1676,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
         style={{ ...INPUT, resize: 'vertical', lineHeight: 1.7, fontSize: 12.5 }}
       />
       <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <button type="button" style={BTN(false)} onClick={() => fileRef.current?.click()}>＋ 图片</button>
+        <Button variant="secondary" onClick={() => fileRef.current?.click()}>＋ 图片</Button>
         <input
           ref={fileRef}
           type="file"
@@ -1619,14 +1685,14 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
           style={{ display: 'none' }}
           onChange={async (event) => { await addImages(event.target.files); event.target.value = ''; }}
         />
-        <button
-          type="button"
-          style={{ ...BTN(true), marginLeft: 'auto', opacity: busy === 'extract' ? 0.6 : 1 }}
+        <Button
+          variant="primary"
+          style={{ marginLeft: 'auto', opacity: busy === 'extract' ? 0.6 : 1 }}
           disabled={busy === 'extract'}
           onClick={() => extract(clarificationText)}
         >
           {busy === 'extract' ? '识别中…' : '识别并画简图'}
-        </button>
+        </Button>
       </div>
       {images.length ? (
         <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
@@ -1663,7 +1729,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
     <section ref={pageRef} className="main-panel module-page analysis-page">
       <div className="analysis-page-inner">
         <header className="analysis-header">
-          {onBack ? <button type="button" style={{ ...BTN(false), flexShrink: 0 }} onClick={onBack}>{backLabel}</button> : null}
+          {onBack ? <Button variant="secondary" style={{ flexShrink: 0 }} onClick={onBack}>{backLabel}</Button> : null}
           <div style={{ minWidth: 0, flex: '1 1 320px' }}>
             <div className="analysis-header-title">
               <h2>{plugin?.name || pluginId}</h2>
@@ -1706,27 +1772,30 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                 })}
               </div>
             ) : null}
-            {onReclassify && classification?.candidates?.length > 1 ? (
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}>
-                改判
+            {onReclassify && viewPluginOptions.length > 1 ? (
+              <label
+                title="同一道题换另一个插件再看一遍（会重新识别这道题；每个插件的分析结果分别缓存）"
+                style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}
+              >
+                换插件看
                 <select
-                  value={classification.pluginId || pluginId || ''}
+                  value={pluginId || ''}
                   onChange={(event) => {
                     const id = event.target.value;
                     if (id && id !== pluginId) onReclassify(id);
                   }}
                   style={{ padding: '5px 8px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--text)', fontSize: 12, fontFamily: 'inherit' }}
                 >
-                  {classification.candidates.map((candidate) => (
-                    <option key={candidate.pluginId} value={candidate.pluginId}>{candidate.name || candidate.pluginId}</option>
+                  {viewPluginOptions.map((option) => (
+                    <option key={option.id} value={option.id}>{option.name}</option>
                   ))}
                 </select>
               </label>
             ) : null}
             {onAskInChat && seed?.sessionId ? (
-              <button type="button" style={BTN(false)} onClick={() => onAskInChat('')}>回到 AI 答疑</button>
+              <Button variant="secondary" onClick={() => onAskInChat('')}>回到 AI 答疑</Button>
             ) : null}
-            {onOpenSettings ? <button type="button" style={BTN(false)} onClick={() => onOpenSettings('plugins')}>插件管理</button> : null}
+            {onOpenSettings ? <Button variant="secondary" onClick={() => onOpenSettings('plugins')}>插件管理</Button> : null}
           </div>
         </header>
 
@@ -1766,13 +1835,14 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
             onExportFigures={(parts) => setFigureDraft({ parts })}
             onZoomImage={(image) => setZoomImage(image)}
             onSaveNote={(onAskInChat && seed?.sessionId) ? saveLectureNote : undefined}
+            onAskParagraph={(onAskInChat && seed?.sessionId) ? askLectureParagraph : undefined}
           />
         ) : isMultiCase ? (
           <div className="analysis-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="analysis-card-head">
               <span className="analysis-card-title">本题共 {caseSections.length} 个小题</span>
               <span className="analysis-card-hint">已按小题分别求解；切到「讲义」可看分节图文讲解</span>
-              <button type="button" style={{ ...BTN(true), marginLeft: 'auto' }} onClick={() => { viewTouchedRef.current = true; setViewMode('lecture'); }}>查看讲义</button>
+              <Button variant="primary" style={{ marginLeft: 'auto' }} onClick={() => { viewTouchedRef.current = true; setViewMode('lecture'); }}>查看讲义</Button>
             </div>
             {caseSections.map((section, index) => (
               <div key={index} style={{ border: '1px solid var(--line)', borderRadius: 10, padding: 12, background: 'var(--surface)' }}>
@@ -1846,17 +1916,16 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     {(item.options || []).map((option) => {
                       const active = clarify[item.question] === option;
                       return (
-                        <button
+                        <Button
                           key={option}
-                          type="button"
+                          variant="secondary"
                           onClick={() => setClarify((prev) => ({ ...prev, [item.question]: option }))}
                           style={{
-                            ...BTN(false),
                             padding: '4px 9px',
                             fontSize: 11,
                             ...(active ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' } : {}),
                           }}
-                        >{option}</button>
+                        >{option}</Button>
                       );
                     })}
                     <input
@@ -1868,12 +1937,12 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                   </div>
                 </div>
               ))}
-              <button
-                type="button"
-                style={{ ...BTN(true), alignSelf: 'flex-start', opacity: busy === 'extract' ? 0.6 : 1 }}
+              <Button
+                variant="primary"
+                style={{ alignSelf: 'flex-start', opacity: busy === 'extract' ? 0.6 : 1 }}
                 disabled={busy === 'extract'}
                 onClick={() => extract(clarificationText)}
-              >带着澄清重新识别</button>
+              >带着澄清重新识别</Button>
             </div>
           </div>
         ) : null}
@@ -1895,18 +1964,18 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
               </span>
               <div className="analysis-card-actions">
                 {text && text.length > 220 ? (
-                  <button
-                    type="button"
-                    style={{ ...BTN(false), padding: '3px 9px', fontSize: 10.5 }}
+                  <Button
+                    variant="secondary"
+                    style={{ padding: '3px 9px', fontSize: 10.5 }}
                     onClick={() => setQuestionOpen((prev) => !prev)}
-                  >{questionOpen ? '收起题干' : '展开题干'}</button>
+                  >{questionOpen ? '收起题干' : '展开题干'}</Button>
                 ) : null}
                 {images.length ? (
-                  <button
-                    type="button"
-                    style={{ ...BTN(false), padding: '3px 9px', fontSize: 10.5 }}
+                  <Button
+                    variant="secondary"
+                    style={{ padding: '3px 9px', fontSize: 10.5 }}
                     onClick={() => setZoomImage({ url: images[0]?.dataUrl, alt: '题目附图' })}
-                  >放大看图</button>
+                  >放大看图</Button>
                 ) : null}
               </div>
             </div>
@@ -1953,7 +2022,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                   </div>
                 ))}
                 <div style={{ marginTop: 7, display: 'flex', gap: 7 }}>
-                  <button type="button" style={BTN(false)} onClick={() => setMergeConflicts([])}>知道了，保留我的版本</button>
+                  <Button variant="secondary" onClick={() => setMergeConflicts([])}>知道了，保留我的版本</Button>
                 </div>
               </div>
             ) : null}
@@ -1970,26 +2039,26 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                   <div className="analysis-card-actions">
                     {activeEntry ? (
                       <>
-                        <button
-                          type="button"
-                          style={{ ...BTN(false), padding: '4px 10px', fontSize: 11, opacity: prevEntry ? 1 : 0.45 }}
+                        <Button
+                          variant="secondary"
+                          style={{ padding: '4px 10px', fontSize: 11, opacity: prevEntry ? 1 : 0.45 }}
                           disabled={!prevEntry}
                           onClick={() => prevEntry && selectStep(prevEntry.index)}
-                        >‹ 上一步</button>
-                        <button
-                          type="button"
-                          style={{ ...BTN(false), padding: '4px 10px', fontSize: 11, opacity: nextEntry ? 1 : 0.45 }}
+                        >‹ 上一步</Button>
+                        <Button
+                          variant="secondary"
+                          style={{ padding: '4px 10px', fontSize: 11, opacity: nextEntry ? 1 : 0.45 }}
                           disabled={!nextEntry}
                           onClick={() => nextEntry && selectStep(nextEntry.index)}
-                        >下一步 ›</button>
-                        <button type="button" style={{ ...BTN(false), padding: '4px 10px', fontSize: 11 }} onClick={() => selectStep(null)}>最终图</button>
+                        >下一步 ›</Button>
+                        <Button variant="secondary" style={{ padding: '4px 10px', fontSize: 11 }} onClick={() => selectStep(null)}>最终图</Button>
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        style={{ ...BTN(true), padding: '4px 10px', fontSize: 11 }}
+                      <Button
+                        variant="primary"
+                        style={{ padding: '4px 10px', fontSize: 11 }}
                         onClick={() => nextEntry && selectStep(nextEntry.index)}
-                      >从第 1 步开始 ›</button>
+                      >从第 1 步开始 ›</Button>
                     )}
                   </div>
                 </div>
@@ -2142,9 +2211,9 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                       <div className="analysis-answer-head">
                         <strong>答案（按题目要求）</strong>
                         <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            style={{ ...BTN(false), padding: '2px 8px', fontSize: 10 }}
+                          <Button
+                            variant="secondary"
+                            style={{ padding: '2px 8px', fontSize: 10 }}
                             onClick={async () => {
                               try {
                                 await navigator.clipboard.writeText(answerText);
@@ -2153,12 +2222,12 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                                 setWarning('复制失败，请手动选中答案文字');
                               }
                             }}
-                          >复制</button>
-                          <button
-                            type="button"
-                            style={{ ...BTN(false), padding: '2px 8px', fontSize: 10 }}
+                          >复制</Button>
+                          <Button
+                            variant="secondary"
+                            style={{ padding: '2px 8px', fontSize: 10 }}
                             onClick={() => setAnswerOpen((prev) => !prev)}
-                          >{answerOpen ? '收起' : '展开全部'}</button>
+                          >{answerOpen ? '收起' : '展开全部'}</Button>
                         </div>
                       </div>
                       <div style={{ maxHeight: answerOpen ? undefined : 168, overflow: answerOpen ? 'visible' : 'auto', paddingRight: answerOpen ? 0 : 4 }}>
@@ -2284,20 +2353,19 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     ) : null}
                     <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
                       {seed?.sessionId && onAskInChat ? (
-                        <button
-                          type="button"
-                          style={BTN(false)}
+                        <Button
+                          variant="secondary"
                           onClick={() => onAskInChat('把这次电气分析记入笔记。写之前先说明：写到哪个科目的哪篇笔记（新建还是追加）、用什么标题、正文会写哪些内容；等我确认后再写入，不要直接写。')}
-                        >记入笔记…</button>
+                        >记入笔记…</Button>
                       ) : null}
-                      <button
-                        type="button"
-                        style={{ ...BTN(true), opacity: busy === 'explain' ? 0.6 : 1 }}
+                      <Button
+                        variant="primary"
+                        style={{ opacity: busy === 'explain' ? 0.6 : 1 }}
                         disabled={busy === 'explain'}
                         onClick={explain}
                       >
                         {busy === 'explain' ? '生成中…' : explanation ? '重新生成讲解' : '生成讲解'}
-                      </button>
+                      </Button>
                     </div>
                   </div>
                   {explainError ? <div style={{ fontSize: 11.5, color: 'var(--danger)' }}>{explainError}</div> : null}
@@ -2357,7 +2425,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                         onChange={(e) => updateIr((prev) => ({ ...prev, reference: { ...(prev.reference || {}), angle: e.target.value } }))}
                       />
                       <span style={{ color: 'var(--muted)' }}>°</span>
-                      <button type="button" style={BTN(false)} onClick={addPhasor}>＋ 相量</button>
+                      <Button variant="secondary" onClick={addPhasor}>＋ 相量</Button>
                     </div>
                     <table className="analysis-table">
                       <thead>
@@ -2369,8 +2437,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                         {(ir.phasors || []).map((item, index) => (
                           <tr key={index}>
                             <td style={{ padding: 3 }}>
-                              <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }}
-                                onClick={() => updateIr((prev) => ({ ...prev, phasors: (prev.phasors || []).filter((_, i) => i !== index) }))}>删</button>
+                              <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }}
+                                onClick={() => updateIr((prev) => ({ ...prev, phasors: (prev.phasors || []).filter((_, i) => i !== index) }))}>删</Button>
                             </td>
                             <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={item.label || ''} onChange={(e) => updatePhasor(index, { label: e.target.value })} /></td>
                             <td style={{ padding: 3 }}>
@@ -2392,7 +2460,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>节点 / 母线</strong>
-                        <button type="button" style={BTN(false)} onClick={() => addNode('B')}>＋ 节点</button>
+                        <Button variant="secondary" onClick={() => addNode('B')}>＋ 节点</Button>
                       </div>
                       <table className="analysis-table">
                         <thead><tr>{['', 'id', '名称', '电压(kV)', 'x', 'y'].map((head) => <th key={head} style={{ textAlign: 'left', padding: 3, color: 'var(--muted)', fontWeight: 500 }}>{head}</th>)}</tr></thead>
@@ -2400,8 +2468,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                           {(ir.nodes || []).map((node, index) => (
                             <tr key={`${node.id}-${index}`}>
                               <td style={{ padding: 3 }}>
-                                <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }}
-                                  onClick={() => updateIr((prev) => ({ ...prev, nodes: (prev.nodes || []).filter((_, i) => i !== index) }))}>删</button>
+                                <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }}
+                                  onClick={() => updateIr((prev) => ({ ...prev, nodes: (prev.nodes || []).filter((_, i) => i !== index) }))}>删</Button>
                               </td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={node.id || ''} onChange={(e) => updatePowerNode(index, { id: e.target.value })} /></td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={node.label || ''} onChange={(e) => updatePowerNode(index, { label: e.target.value })} /></td>
@@ -2416,7 +2484,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>元件与参数</strong>
-                        <button type="button" style={BTN(false)} onClick={addPowerElement}>＋ 元件</button>
+                        <Button variant="secondary" onClick={addPowerElement}>＋ 元件</Button>
                         <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>置信度低于 0.7 的元件在画布上标 ⚠</span>
                       </div>
                       <table className="analysis-table">
@@ -2427,7 +2495,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                             return (
                               <tr key={`${element.id}-${index}`}>
                                 <td style={{ padding: 3 }}>
-                                  <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }} onClick={() => removeElement(index)}>删</button>
+                                  <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }} onClick={() => removeElement(index)}>删</Button>
                                 </td>
                                 <td style={{ padding: 3 }}><input style={{ ...INPUT, width: 58, padding: '3px 6px' }} value={element.id || ''} onChange={(e) => updatePowerElement(index, { id: e.target.value })} /></td>
                                 <td style={{ padding: 3 }}>
@@ -2474,7 +2542,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>母线</strong>
-                        <button type="button" style={BTN(false)} onClick={addBus}>＋ 母线</button>
+                        <Button variant="secondary" onClick={addBus}>＋ 母线</Button>
                       </div>
                       <table className="analysis-table">
                         <thead><tr>{['', 'id', '名称', '电压(kV)'].map((head) => <th key={head} style={{ textAlign: 'left', padding: 3, color: 'var(--muted)', fontWeight: 500 }}>{head}</th>)}</tr></thead>
@@ -2482,8 +2550,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                           {(ir.buses || []).map((bus, index) => (
                             <tr key={index}>
                               <td style={{ padding: 3 }}>
-                                <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }}
-                                  onClick={() => updateIr((prev) => ({ ...prev, buses: (prev.buses || []).filter((_, i) => i !== index) }))}>删</button>
+                                <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }}
+                                  onClick={() => updateIr((prev) => ({ ...prev, buses: (prev.buses || []).filter((_, i) => i !== index) }))}>删</Button>
                               </td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={bus.id || ''} onChange={(e) => updateBus(index, { id: e.target.value })} /></td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={bus.label || ''} onChange={(e) => updateBus(index, { label: e.target.value })} /></td>
@@ -2496,7 +2564,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>支路</strong>
-                        <button type="button" style={BTN(false)} onClick={addBranch}>＋ 支路</button>
+                        <Button variant="secondary" onClick={addBranch}>＋ 支路</Button>
                       </div>
                       <table className="analysis-table">
                         <thead><tr>{['', 'id', '类型', 'from', 'to', 'R(Ω)', 'X(Ω)', '变比'].map((head) => <th key={head} style={{ textAlign: 'left', padding: 3, color: 'var(--muted)', fontWeight: 500 }}>{head}</th>)}</tr></thead>
@@ -2504,8 +2572,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                           {(ir.branches || []).map((branch, index) => (
                             <tr key={index}>
                               <td style={{ padding: 3 }}>
-                                <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }}
-                                  onClick={() => updateIr((prev) => ({ ...prev, branches: (prev.branches || []).filter((_, i) => i !== index) }))}>删</button>
+                                <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }}
+                                  onClick={() => updateIr((prev) => ({ ...prev, branches: (prev.branches || []).filter((_, i) => i !== index) }))}>删</Button>
                               </td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={branch.id || ''} onChange={(e) => updateBranch(index, { id: e.target.value })} /></td>
                               <td style={{ padding: 3 }}>
@@ -2527,7 +2595,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>负荷</strong>
-                        <button type="button" style={BTN(false)} onClick={addLoad}>＋ 负荷</button>
+                        <Button variant="secondary" onClick={addLoad}>＋ 负荷</Button>
                       </div>
                       <table className="analysis-table">
                         <thead><tr>{['', 'id', '母线', 'P(kW)', '功率因数'].map((head) => <th key={head} style={{ textAlign: 'left', padding: 3, color: 'var(--muted)', fontWeight: 500 }}>{head}</th>)}</tr></thead>
@@ -2535,8 +2603,8 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                           {(ir.loads || []).map((load, index) => (
                             <tr key={index}>
                               <td style={{ padding: 3 }}>
-                                <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }}
-                                  onClick={() => updateIr((prev) => ({ ...prev, loads: (prev.loads || []).filter((_, i) => i !== index) }))}>删</button>
+                                <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }}
+                                  onClick={() => updateIr((prev) => ({ ...prev, loads: (prev.loads || []).filter((_, i) => i !== index) }))}>删</Button>
                               </td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={load.id || ''} onChange={(e) => updateLoad(index, { id: e.target.value })} /></td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={load.bus || ''} onChange={(e) => updateLoad(index, { bus: e.target.value })} /></td>
@@ -2553,7 +2621,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>节点</strong>
-                        <button type="button" style={BTN(false)} onClick={() => addNode('n')}>＋ 节点</button>
+                        <Button variant="secondary" onClick={() => addNode('n')}>＋ 节点</Button>
                       </div>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         {nodes.map((node, index) => (
@@ -2575,7 +2643,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                         <strong style={{ fontSize: 12 }}>元件与连接</strong>
-                        <button type="button" style={BTN(false)} onClick={addElement}>＋ 元件</button>
+                        <Button variant="secondary" onClick={addElement}>＋ 元件</Button>
                       </div>
                       <table className="analysis-table">
                         <thead>
@@ -2587,7 +2655,7 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                           {(ir.elements || []).map((element, index) => (
                             <tr key={index}>
                               <td style={{ padding: 3 }}>
-                                <button type="button" style={{ ...BTN(false), padding: '1px 6px', fontSize: 10 }} onClick={() => removeElement(index)}>删</button>
+                                <Button variant="secondary" style={{ padding: '1px 6px', fontSize: 10 }} onClick={() => removeElement(index)}>删</Button>
                               </td>
                               <td style={{ padding: 3 }}><input style={{ ...INPUT, padding: '3px 6px' }} value={element.id || ''} onChange={(e) => updateElement(index, { id: e.target.value })} /></td>
                               <td style={{ padding: 3 }}>
@@ -2704,31 +2772,31 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
             {chatOpen ? (
               <>
                 {aiOverlay ? (
-                  <button
-                    type="button"
-                    style={{ ...BTN(false), padding: '2px 7px', fontSize: 10 }}
+                  <Button
+                    variant="secondary"
+                    style={{ padding: '2px 7px', fontSize: 10 }}
                     onClick={() => setAiOverlay(null)}
-                  >清标注</button>
+                  >清标注</Button>
                 ) : null}
-                <button
-                  type="button"
-                  style={{ ...BTN(false), padding: '2px 7px', fontSize: 10 }}
+                <Button
+                  variant="secondary"
+                  style={{ padding: '2px 7px', fontSize: 10 }}
                   onClick={() => setChatWide((prev) => !prev)}
                   title={chatWide ? '缩回小窗，方便看计算步骤' : '放大浮窗（不会铺满解题区）'}
-                >{chatWide ? '缩小' : '放大'}</button>
-                <button
-                  type="button"
-                  style={{ ...BTN(false), padding: '2px 7px', fontSize: 10 }}
+                >{chatWide ? '缩小' : '放大'}</Button>
+                <Button
+                  variant="secondary"
+                  style={{ padding: '2px 7px', fontSize: 10 }}
                   onClick={() => setChatOpen(false)}
                   title="最小化到右下角"
-                >最小化</button>
+                >最小化</Button>
               </>
             ) : (
-              <button
-                type="button"
-                style={{ ...BTN(true), padding: '2px 9px', fontSize: 10.5 }}
+              <Button
+                variant="primary"
+                style={{ padding: '2px 9px', fontSize: 10.5 }}
                 onClick={() => setChatOpen(true)}
-              >展开</button>
+              >展开</Button>
             )}
           </div>
         </div>
@@ -2744,13 +2812,13 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                 ? ['电枢电流与励磁电流是什么关系？', '有功增大时，无功和功率因数怎么变？']
                 : ['这一步为什么可以这样化简？', '标幺值是怎么归算的？', '精确和近似为什么差这么多？']
               ).map((prompt) => (
-                <button
+                <Button
                   key={prompt}
-                  type="button"
-                  style={{ ...BTN(false), padding: '2px 7px', fontSize: 10 }}
+                  variant="secondary"
+                  style={{ padding: '2px 7px', fontSize: 10 }}
                   disabled={chatBusy}
                   onClick={() => askChat(prompt)}
-                >{prompt}</button>
+                >{prompt}</Button>
               ))}
             </div>
 
@@ -2839,21 +2907,21 @@ export default function AnalysisWorkbench({ pluginId, seed, onBack, onOpenSettin
                 placeholder={ir ? '问这道题的任何一步，比如「为什么 T1 的标幺值是 0.2083」' : '先识别题目、画出图后再追问'}
                 style={{ ...INPUT, resize: 'none', lineHeight: 1.55, fontSize: 11.5 }}
               />
-              <button
-                type="button"
-                style={{ ...BTN(true), alignSelf: 'stretch', opacity: chatBusy || !chatInput.trim() ? 0.55 : 1 }}
+              <Button
+                variant="primary"
+                style={{ alignSelf: 'stretch', opacity: chatBusy || !chatInput.trim() ? 0.55 : 1 }}
                 disabled={chatBusy || !chatInput.trim()}
                 onClick={() => askChat()}
-              >{chatBusy ? '…' : '发送'}</button>
+              >{chatBusy ? '…' : '发送'}</Button>
             </div>
             {isPhasor && ir && result ? (
-              <button
-                type="button"
-                style={{ ...BTN(false), marginTop: 6, padding: '3px 8px', fontSize: 10, alignSelf: 'flex-start', opacity: assistBusy || !chatInput.trim() ? 0.6 : 1 }}
+              <Button
+                variant="secondary"
+                style={{ marginTop: 6, padding: '3px 8px', fontSize: 10, alignSelf: 'flex-start', opacity: assistBusy || !chatInput.trim() ? 0.6 : 1 }}
                 disabled={assistBusy || !chatInput.trim()}
                 onClick={() => askAssist(chatInput)}
                 title="把回答里的相量 / 轨迹补画到图上，并同步写进会话"
-              >{assistBusy ? '补充中…' : '图上补充（相量 / 轨迹）'}</button>
+              >{assistBusy ? '补充中…' : '图上补充（相量 / 轨迹）'}</Button>
             ) : null}
           </div>
         ) : null}

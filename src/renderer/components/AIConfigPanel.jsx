@@ -397,7 +397,7 @@ export default function AIConfigPanel({
       }}>
         <div>
           <strong>第一次配置？</strong>
-          推荐先用 <strong>DeepSeek</strong>（文本讲题、出卷便宜）配「通用 / 老师」；识图角色再单独选 <strong>通义千问 qwen-vl</strong> 这类能读图的模型。
+          推荐先用 <strong>DeepSeek</strong>（文本讲题、出题便宜）配「通用 / 老师」；识图角色再单独选 <strong>通义千问 qwen-vl</strong> 这类能读图的模型。
           去对应开放平台注册并创建 API Key，粘贴到下面的「API Key」即可；Base URL 和模型名保持默认，不需要改。
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

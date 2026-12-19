@@ -47,6 +47,7 @@ function overview({ paperId } = {}) {
       extractConfidence: paper.extract_confidence,
       noiseCount: paper.noise_count,
       answerStatus: paper.answer_status,
+      origin: paper.origin || 'paper',
     },
     blocks: blocks.map((row) => ({
       section: row.section,

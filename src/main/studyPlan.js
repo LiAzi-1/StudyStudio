@@ -649,12 +649,14 @@ function carryOverTodos(ids = [], dateStr = todayStr()) {
   `);
   const move = db.prepare("UPDATE todo_instances SET date = ? WHERE id = ? AND status IN ('todo', 'doing')");
   const drop = db.prepare('DELETE FROM todo_instances WHERE id = ?');
+  // 循环外只预编译一次，避免每个 id 都重新 prepare
+  const getRow = db.prepare('SELECT * FROM todo_instances WHERE id = ?');
 
   let moved = 0;
   let merged = 0;
   const run = db.transaction(() => {
     for (const id of list) {
-      const row = db.prepare('SELECT * FROM todo_instances WHERE id = ?').get(id);
+      const row = getRow.get(id);
       if (!row || !['todo', 'doing'].includes(row.status)) continue;
 
       // 今天已有同模板的待办：把欠下的进度并进去，不再多出一条同名条目
@@ -740,11 +742,13 @@ function saveNote(input = {}) {
   // 笔记库是 Obsidian 镜像的唯一来源：无论正文来自 AI 助教、教材解析、
   // 手动编辑还是 vault 回流，落库前统一成 Obsidian / MathJax 能渲染的 LaTeX。
   // 规范化幂等，且对不含公式的正文原样返回。
-  const normalized = normalizeMath(String(input.content ?? ''));
+  // 字段存在性协议（DEF-005）：content 未传时不应清空正文。
+  const hasContent = input.content !== undefined;
+  const normalized = hasContent ? normalizeMath(String(input.content ?? '')) : { text: '', warnings: [] };
   if (normalized.warnings.length) {
     console.warn('[Notes] 公式格式提醒：', ...normalized.warnings.slice(0, 3));
   }
-  const content = normalized.text;
+  const content = hasContent ? normalized.text : undefined;
   const tags = normalizeTags(input.tags);
   const existing = input.id
     ? db.prepare('SELECT id, title, meta FROM notes WHERE id = ?').get(input.id)
@@ -754,14 +758,18 @@ function saveNote(input = {}) {
   // 或 AI 起的名字覆盖掉（Obsidian 镜像的文件名也会跟着坏）。
   const title = String(input.title || '').trim()
     || String(existing?.title || '').trim()
-    || deriveNoteTitle(content);
+    || deriveNoteTitle(content ?? '');
 
   if (existing) {
     // 字段存在性协议（DEF-005）：未传的字段一律保留，只有显式传 null / [] 才清空。
     // 旧实现把 source_* 直接写传入值、pinned 用 truthy、tags 直接覆盖，
     // 导致「只改正文」会顺带取消置顶、清空来源与标签。
-    const sets = ['title = @title', 'content = @content', 'updated_at = CURRENT_TIMESTAMP'];
-    const params = { id: input.id, title, content };
+    const sets = ['title = @title', 'updated_at = CURRENT_TIMESTAMP'];
+    const params = { id: input.id, title };
+    if (content !== undefined) {
+      sets.push('content = @content');
+      params.content = content;
+    }
     if (input.tags !== undefined) {
       sets.push('tags = @tags');
       params.tags = (input.tags === null || (Array.isArray(input.tags) && input.tags.length === 0))
@@ -803,7 +811,7 @@ function saveNote(input = {}) {
   `).run({
     id,
     title,
-    content,
+    content: content ?? '',
     tags: stringifyJSON(tags),
     sourceType: input.sourceType || null,
     sourceId: input.sourceId || null,

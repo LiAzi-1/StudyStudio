@@ -105,7 +105,56 @@ function parseYoudao(html) {
   const translations = block
     ? [...block[1].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => stripTags(match[1])).filter(Boolean).slice(0, 6)
     : [];
-  return { phonetics, translations };
+  // 短语搭配：有道页面「短语」区块 —— <p class="wordGroup"><span class="contentTitle"><a>短语</a></span> 中文</p>
+  const phrases = [];
+  const seenPhrase = new Set();
+  for (const match of text.matchAll(/<p class="wordGroup">([\s\S]*?)<\/p>/g)) {
+    const inner = match[1];
+    const anchor = inner.match(/<a[^>]*>([\s\S]*?)<\/a>/);
+    const phrase = anchor ? stripTags(anchor[1]) : '';
+    if (!phrase) continue;
+    const key = phrase.toLowerCase();
+    if (seenPhrase.has(key)) continue;
+    seenPhrase.add(key);
+    const zh = stripTags(inner.replace(/<span class="contentTitle">[\s\S]*?<\/span>/, '')).replace(/^[\s;；,，]+/, '').trim();
+    phrases.push({ phrase, zh: zh.slice(0, 40) });
+    if (phrases.length >= 10) break;
+  }
+  return { phonetics, translations, phrases };
+}
+
+// 义项级"人名 / 缩写"等无关释义过滤（如 strand 的姓氏义项）
+function isJunkSense(en) {
+  const text = String(en || '').toLowerCase();
+  if (!text) return true;
+  return /(surname|given name|first name|used as a name|as a (first |sur)?name|a male name|a female name|person'?s name|abbreviation for|symbol for|a word meaning)/.test(text);
+}
+
+/**
+ * 解析剑桥「英汉双解」页（english-chinese-simplified）：每个 def-block 内，
+ * 英文释义与定义级中文译文天然成对（英文在前、中文紧随），例证级中文带 hdb 需要排除。
+ * 返回 [{ en, zh }]，只保留「有英文」的义项；同一义项内多组中文用「；」连接。
+ */
+function parseCambridgeBilingual(html) {
+  const chunks = String(html || '').split(/<div class="def-block/).slice(1);
+  const out = [];
+  for (const chunk of chunks) {
+    const enMatch = chunk.match(/<div class="def ddef_d db">([\s\S]*?)<\/div>/);
+    if (!enMatch) continue;
+    const en = stripTags(enMatch[1]);
+    if (!en) continue;
+    let region = chunk;
+    const bodyIdx = region.indexOf('def-body ddef_b');
+    if (bodyIdx >= 0) region = region.slice(bodyIdx);
+    // 定义级中文在例证之前：截断到例证/带 hdb 的译文之前
+    const stop = region.search(/hdb|class="examp|class="eg /);
+    if (stop >= 0) region = region.slice(0, stop);
+    const zhItems = [...region.matchAll(/<span class="dtrans">([\s\S]*?)<\/span>/g)]
+      .map((match) => stripTags(match[1]))
+      .filter((text) => /[\u4e00-\u9fa5]/.test(text));
+    out.push({ en, zh: zhItems.join('；') });
+  }
+  return out;
 }
 
 async function fetchText(url, { signal, timeout } = {}) {
@@ -156,7 +205,9 @@ function createEmpty(word) {
     phoneticDisplay: '',
     translations: [],
     definitions: [],
+    senses: [],
     examples: [],
+    collocations: [],
     sources: [],
     complete: false,
     error: '',
@@ -167,6 +218,7 @@ function assemble(word, parts) {
   const result = createEmpty(word);
   const api = parts.api || {};
   const cambridge = parts.cambridge || {};
+  const bilingual = parts.bilingual || {};
   const youdao = parts.youdao || {};
 
   const apiPhonetics = api.phonetics || [];
@@ -179,14 +231,16 @@ function assemble(word, parts) {
   result.phoneticDisplay = [uk, us === uk ? '' : us].filter(Boolean).join(' ');
   result.translations = uniq(youdao.translations || []);
 
-  const definitions = [...(api.definitions || []), ...(cambridge.definitions || [])];
-  const seen = new Set();
-  result.definitions = definitions.filter((item) => {
-    const key = String(item.en || '').toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0, 8);
+  // 英英释义只取「剑桥英汉双解」的成对义项（英文为主 + 中文），并过滤人名/缩写等无关义项；
+  // 每个义项要求英文与中文同时存在，缺一即弃，避免出现「只有中文没英文」或反之的残缺义项。
+  const bilingualSenses = (Array.isArray(bilingual.senses) ? bilingual.senses : [])
+    .map((item) => ({ en: String(item && item.en || '').trim(), zh: String(item && item.zh || '').trim() }))
+    .filter((item) => item.en && item.zh && !isJunkSense(item.en))
+    .slice(0, 6);
+  result.senses = bilingualSenses;
+
+  // definitions 一并只保留剑桥双解的英文释义（下游以 senses 为准，此字段做兼容兜底）
+  result.definitions = bilingualSenses.map((item) => item.en);
 
   const exampleSeen = new Set();
   result.examples = [...(api.examples || []), ...(cambridge.examples || [])].filter((item) => {
@@ -196,8 +250,11 @@ function assemble(word, parts) {
     return true;
   }).slice(0, 6);
 
+  // 短语搭配（有道「短语」区块）
+  result.collocations = Array.isArray(youdao.phrases) ? youdao.phrases.slice(0, 10) : [];
+
   result.sources = parts.sources || [];
-  result.complete = Boolean(uk || result.translations.length || result.definitions.length);
+  result.complete = Boolean(uk || result.translations.length || result.senses.length);
   return result;
 }
 
@@ -214,19 +271,20 @@ async function lookup(raw, { signal } = {}) {
   const task = (async () => {
     const encoded = encodeURIComponent(word);
     const cambridgeSlug = encodeURIComponent(word.replace(/\s+/g, '-'));
+    // 英英释义只参考剑桥（英汉双解 + 英文）；dictionaryapi 的释义噪声大，已弃用。
     const results = await Promise.allSettled([
-      fetchText(`https://api.dictionaryapi.dev/api/v2/entries/en/${encoded}`, { signal }),
+      fetchText(`https://dictionary.cambridge.org/dictionary/english-chinese-simplified/${cambridgeSlug}`, { signal }),
       fetchText(`https://dictionary.cambridge.org/dictionary/english/${cambridgeSlug}`, { signal }),
       fetchText(`https://dict.youdao.com/w/eng/${encoded}/`, { signal }),
     ]);
 
     const parts = { sources: [] };
-    const [apiResult, cambridgeResult, youdaoResult] = results;
+    const [bilingualResult, cambridgeResult, youdaoResult] = results;
 
-    if (apiResult.status === 'fulfilled' && apiResult.value.status === 200) {
+    if (bilingualResult.status === 'fulfilled' && bilingualResult.value.ok) {
       try {
-        parts.api = parseDictionaryApi(JSON.parse(apiResult.value.text));
-        if (parts.api.definitions.length || parts.api.phonetics.length) parts.sources.push('dictionaryapi');
+        parts.bilingual = { senses: parseCambridgeBilingual(bilingualResult.value.text) };
+        if (parts.bilingual.senses.length) parts.sources.push('cambridge-zh');
       } catch { /* 解析失败按缺省处理 */ }
     }
     if (cambridgeResult.status === 'fulfilled' && cambridgeResult.value.ok) {

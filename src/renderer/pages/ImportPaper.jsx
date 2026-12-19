@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { getRoleSettings, isRoleConfigured, isOCRConfigured } from '../store/aiSettings.js';
 import { useDialog } from '../components/DialogProvider.jsx';
@@ -16,6 +16,25 @@ const categoryConfig = {
   politics: { name: '政治', color: '#b45309' },
   major: { name: '专业课', color: '#7c3aed' },
 };
+
+// 把「项目真实科目」转换成导入可选项：预设科目用 categoryKey（兼容 math/english 等二级分类），
+// 自定义科目用科目 id 作为 key，并携带 subjectId/name，保存时用于把导入题目归到该科目。
+// 科目接口不可用（返回空）时回落到内置四科，保证不白屏。
+function buildCategoryOptions(subjects) {
+  const fallback = Object.entries(categoryConfig).map(([key, val]) => ({ key, name: val.name, color: val.color, subjectId: '', categoryKey: key }));
+  const list = Array.isArray(subjects) ? subjects.filter((item) => item && item.name) : [];
+  if (!list.length) return fallback;
+  const seen = new Set();
+  const options = [];
+  for (const item of list) {
+    const categoryKey = String(item.categoryKey || '').trim();
+    const key = categoryKey || String(item.id || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    options.push({ key, name: item.name, color: categoryConfig[categoryKey]?.color || '#2563eb', subjectId: String(item.id || ''), categoryKey });
+  }
+  return options.length ? options : fallback;
+}
 
 // 子分类配置
 const subCategoryConfig = {
@@ -132,6 +151,8 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
   const [dragOver, setDragOver] = useState(false);
   const [config, setConfig] = useState({
     category: 'math',
+    subjectId: '',
+    subjectName: '',
     paperTitle: '',
     year: new Date().getFullYear(),
     recognitionScope: '',
@@ -169,6 +190,30 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
     && question.answerStatus !== 'mismatch').length;
 
   useEffect(() => { stepRef.current = step; }, [step]);
+
+  // 真实科目列表：学习科目/题目分类改为项目当前实际科目（预设 + 自定义）；接口不可用时回退内置四科。
+  const [subjects, setSubjects] = useState([]);
+  const categoryOptions = useMemo(() => buildCategoryOptions(subjects), [subjects]);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const list = await window.openexam?.subject?.list?.();
+        if (alive && Array.isArray(list)) setSubjects(list);
+      } catch { /* 科目接口不可用，回退内置分类 */ }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // 科目列表变化后同步选中项：分类失效时回落到第一个真实科目；有效时补齐 subjectId/subjectName。
+  useEffect(() => {
+    if (!categoryOptions.length) return;
+    const selected = categoryOptions.find((option) => option.key === config.category) || categoryOptions[0];
+    if (config.category === selected.key && config.subjectId === selected.subjectId && config.subjectName === selected.name) return;
+    setConfig((prev) => ({ ...prev, category: selected.key, subjectId: selected.subjectId, subjectName: selected.name }));
+  }, [categoryOptions, config.category, config.subjectId, config.subjectName]);
+
+  const categoryNameOf = (key) => categoryOptions.find((option) => option.key === key)?.name || categoryConfig[key]?.name || key;
 
   const makeRun = (taskId, snapshot) => ({
     id: taskId,
@@ -540,7 +585,8 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
         paperData: {
           title: run.config.paperTitle || run.fileName,
           year: run.config.year,
-          subject: 'kaoyan',
+          subject: run.config.subjectName || run.config.category,
+          subjectId: run.config.subjectId || '',
           category: run.config.category,
         },
         fileName: run.fileName,
@@ -605,7 +651,8 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
       const paperData = {
         title: run.config.paperTitle || run.fileName,
         year: run.config.year,
-        subject: 'kaoyan',
+        subject: run.config.subjectName || run.config.category,
+        subjectId: run.config.subjectId || '',
       };
       let writeResult = null;
       if (!run.paperId) {
@@ -1336,7 +1383,8 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
       const paperData = {
         title: config.paperTitle || lastTaskSummary?.fileName || '导入试卷',
         year: config.year,
-        subject: 'kaoyan',
+        subject: config.subjectName || config.category,
+        subjectId: config.subjectId || '',
       };
       const result = await window.openexam.db.importPaper(paperData, importableQuestions);
       const savedCount = Number(result?.questionCount || importableQuestions.length);
@@ -1631,14 +1679,14 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
               <div className="form-group">
                 <label>学习科目</label>
                 <div className="category-select">
-                  {Object.entries(categoryConfig).map(([key, val]) => (
+                  {categoryOptions.map((option) => (
                     <button
-                      key={key}
-                      className={`category-option ${config.category === key ? 'selected' : ''}`}
-                      style={{ '--cat-color': val.color }}
-                      onClick={() => setConfig(prev => ({ ...prev, category: key }))}
+                      key={option.key}
+                      className={`category-option ${config.category === option.key ? 'selected' : ''}`}
+                      style={{ '--cat-color': option.color || '#2563eb' }}
+                      onClick={() => setConfig(prev => ({ ...prev, category: option.key, subjectId: option.subjectId, subjectName: option.name }))}
                     >
-                      {val.name}
+                      {option.name}
                     </button>
                   ))}
                 </div>
@@ -1677,7 +1725,7 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
               </div>
               <div className="preview-item">
                 <span className="preview-label">题目分类</span>
-                <span className="preview-value">{categoryConfig[config.category]?.name}</span>
+                <span className="preview-value">{categoryNameOf(config.category)}</span>
               </div>
               <div className="preview-item">
                 <span className="preview-label">年份</span>
@@ -1756,7 +1804,7 @@ export default function ImportPaper({ onBack, onImportComplete, onOpenSettings }
                   <span className="result-num">{idx + 1}</span>
                   <div className="result-content">
                     <p className="result-question">{q.content.slice(0, 80)}{q.content.length > 80 ? '...' : ''}</p>
-                    <span className="result-answer">{categoryConfig[q.category]?.name || q.category}{q.chapter ? ` · ${q.chapter}` : ''} · 答案 {q.answer || '待补'}{q.answerStatus === 'mismatch' ? ` · ${q.answerReason || '答案不一致'}` : ''}</span>
+                    <span className="result-answer">{categoryNameOf(q.category) || q.category}{q.chapter ? ` · ${q.chapter}` : ''} · 答案 {q.answer || '待补'}{q.answerStatus === 'mismatch' ? ` · ${q.answerReason || '答案不一致'}` : ''}</span>
                     {!q.committed && (q.answerStatus === 'mismatch' || !q.answer) && (
                       <input
                         className="result-answer-edit"

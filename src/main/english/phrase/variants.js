@@ -79,6 +79,12 @@ function splitAlternatives(text, { example = '' } = {}) {
     const key = normalizeVariant(textPiece);
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    // 带中文注释的条目（如「perplexing(令人费解的)在阅读中更常考」）是辨析笔记，不是可输入答案；
+    // 一旦混进 accepted_answers 会污染跟打判分，也会被当成推荐表达展示
+    if (/[\u4e00-\u9fff]/.test(textPiece)) {
+      dropped.push({ text: textPiece, reason: 'annotated' });
+      continue;
+    }
     if (isExampleLeak(textPiece, example)) {
       dropped.push({ text: textPiece, reason: 'example_leak' });
       continue;

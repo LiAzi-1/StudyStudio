@@ -479,11 +479,12 @@
 .wp-mark-btn.is-writing:hover { color: #bfdbfe; }
 
 /* ---------- 段落卡片 ---------- */
-.wp-essay { display: flex; flex-direction: column; gap: 14px; }
+.wp-essay { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 
 .wp-para {
   position: relative;
   overflow: hidden;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--wp-paper);
@@ -579,11 +580,31 @@
 }
 
 .wp-tip-line {
-  margin: 7px 0 0;
-  font-size: 12.5px;
-  line-height: 1.7;
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  line-height: 1.8;
   color: var(--wp-tip);
 }
+
+/* 资料「讲解」段落：作为正文可读块，独立成段、字号舒适 */
+.wp-prose-block { padding: 4px 0; min-width: 0; }
+.wp-prose-head { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .5px; }
+.wp-prose {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent-border-soft);
+  font-size: 15px;
+  line-height: 2;
+  color: var(--text);
+  white-space: pre-wrap;
+  /* 长中文讲解按列宽换行，避免一行撑出卡片被右侧裁掉 */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+/* 长文档性能：离屏段落跳过布局 / 绘制，切跟打 / 练习更顺 */
+.wp-para { content-visibility: auto; contain-intrinsic-size: auto 420px; }
 
 .wp-tip-label {
   display: inline-block;
@@ -952,12 +973,74 @@
   padding: 1px 8px;
   border-radius: 999px;
   font-size: 11px;
+  font-weight: 700;
   white-space: nowrap;
 }
 
-.wp-cat-chip.is-new { background: var(--wp-mark-new); color: #6b4d00; }
-.wp-cat-chip.is-rare { background: var(--wp-mark-rare); color: #8a2b28; }
-.wp-cat-chip.is-writing { background: var(--wp-mark-writing); color: #1f4f85; }
+/* 固定浅底深字：亮/暗色主题下都能看清（原先用主题变量，深色模式下底与字都偏深、看不清） */
+.wp-cat-chip.is-new { background: #fbeed8; color: #7a5310; }
+.wp-cat-chip.is-rare { background: #fde3e1; color: #8a2b28; }
+.wp-cat-chip.is-writing { background: #e3ecff; color: #244b86; }
+
+/* 顶栏「已标记 N 条」做成可点击按钮，样式与原来的计数一致 */
+.wp-count-btn { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.wp-count-btn:hover { color: var(--accent-strong); }
+
+/* 进入资料 / 模板后顶部「返回」按钮 */
+.wp-back-btn {
+  border: 1px solid var(--line);
+  background: var(--surface-elevated, #fff);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wp-back-btn:hover { color: var(--accent-strong); border-color: var(--accent-strong); }
+
+/* 低端 / 高级写法示范：块级底色 + 行内标签，让「勿学」一眼可见 */
+.wp-para.is-low-quality { border: 1px solid rgba(224, 91, 91, 0.35); background: rgba(224, 91, 91, 0.06); }
+.wp-para.is-high-quality { border: 1px solid rgba(47, 158, 111, 0.35); background: rgba(47, 158, 111, 0.06); }
+.wp-para.is-low-quality .wp-para-role { color: #c0392b; }
+.wp-para.is-high-quality .wp-para-role { color: #23835a; }
+.wp-quality { position: relative; }
+.wp-quality-badge {
+  display: inline-block;
+  margin: 0 0 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.7;
+}
+.wp-quality.is-low .wp-quality-badge { color: #b42318; background: #fdecea; border: 1px solid #f3b7b1; }
+.wp-quality.is-high .wp-quality-badge { color: #1c6b48; background: #e8f6ee; border: 1px solid #b6e0c7; }
+.wp-quality.is-low .wp-en { color: #8a6b68; text-decoration: underline dotted rgba(180, 35, 24, 0.45); }
+
+/* 浮窗内的词汇本：去掉卡片外框，直接铺在浮窗里 */
+.wp-marks.is-float { border: 0; border-radius: 0; background: transparent; padding: 0; }
+.wp-marks.is-float h3 { margin: 0 0 10px; font-size: 13px; color: var(--text); }
+.wp-marks.is-float li.is-active { border-color: var(--accent); background: var(--accent-soft-bg); }
+
+/* 浮窗内的单词详情：颜色全部取平台变量，随亮暗色切换 */
+.wp-float-mark { display: flex; flex-direction: column; gap: 10px; color: var(--text); }
+.wp-float-mark-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wp-float-word { font-size: 18px; line-height: 1.3; color: var(--text); }
+.wp-float-hint { margin: 0; color: var(--text); font-size: 13px; line-height: 1.65; }
+.wp-float-section { display: flex; flex-direction: column; gap: 4px; }
+.wp-float-section h4 { margin: 0; color: var(--muted); font-size: 11px; font-weight: 700; }
+.wp-float-example {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.wp-float-ref { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.wp-float-actions { display: flex; gap: 8px; margin-top: 2px; }
 
 .wp-mark-word { font-weight: 600; color: var(--text); }
 .wp-mark-hint {

@@ -37,21 +37,6 @@ export default function TabletEnglishWrong({ decks: decksProp = [], onQuiz }) {
     [items],
   );
 
-  const resetWrongCount = async (card) => {
-    if (!api.englishWrongReset) return;
-    const ok = window.confirm?.(`把「${card.focusEn || '该词'}」的累计错误次数清零？该词仍保留在错词本。`) ?? false;
-    if (!ok) return;
-    setError('');
-    try {
-      const result = await api.englishWrongReset(card.id);
-      if (result && result.ok === false) throw new Error(result.message || '重置失败');
-      const next = await api.englishWrongCards();
-      setItems(next?.items || []);
-    } catch (err) {
-      setError(err?.message || '重置失败');
-    }
-  };
-
   const deckGroups = useMemo(() => {
     const byDeck = new Map();
     for (const card of items) {
@@ -145,17 +130,7 @@ export default function TabletEnglishWrong({ decks: decksProp = [], onQuiz }) {
               <div className="t-lib-hint">{card.hintZh || '—'}</div>
             </div>
             {card.tag ? <span className="t-chip">{card.tag}</span> : null}
-            <div className="t-ew-side">
-              <div className="t-ew-count">错 {card.wrongCount} 次</div>
-              <button
-                type="button"
-                className="t-ew-reset"
-                disabled={!Number(card.wrongCount)}
-                onClick={() => resetWrongCount(card)}
-              >
-                重置次数
-              </button>
-            </div>
+            <div className="t-ew-count">错 {card.wrongCount} 次</div>
           </div>
         ))}
       </div>

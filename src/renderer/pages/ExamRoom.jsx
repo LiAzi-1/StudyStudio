@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import RichQuestionContent from '../components/RichQuestionContent.jsx';
 import SubjectiveGrader from '../components/SubjectiveGrader.jsx';
 import QuestionAnswerPanel from '../components/QuestionAnswerPanel.jsx';
@@ -84,11 +84,22 @@ const normalizeSavedAnswers = (rawAnswers, allQuestions = []) => {
   return normalized;
 };
 
+// ─── Elapsed timer ────────────────────────────────────────────────────────────
+// 独立的秒表组件：自己持有 interval，只重渲染自身，避免整页每秒重渲染答题卡
+const ElapsedTimer = ({ baseSeconds = 0, startTimestamp, format }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const elapsed = Math.max(0, baseSeconds + Math.floor((now - startTimestamp) / 1000));
+  return <>{format(elapsed)}</>;
+};
+
 // ─── Main component ───────────────────────────────────────────────────────────
 export default function ExamRoom({ paperId, questions: propQuestions, config, resumeRecord, onFinish, onExit, onAskAI, onSwitchToPractice }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers]           = useState({});
-  const [timeElapsed, setTimeElapsed]   = useState(0);
   const [timeLeft, setTimeLeft]         = useState(null);
   const [questions, setQuestions]       = useState([]);
   // 看题模式下人工校正识别错误（题干/选项/答案/解析）
@@ -100,6 +111,10 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
   const [sessionStartTime, setSessionStartTime] = useState(() => resumeRecord?.start_time || resumeRecord?.startTime || new Date().toISOString());
   // 作答状态同时写一份 ref：选项点击后要立刻落库，等 React state 更新会拿到旧值
   const answersRef = useRef({});
+  // 计时：记录基准秒数与本段起始时间，按需计算，避免每秒 setState 触发整页重渲染
+  const elapsedBaseRef = useRef(0);
+  const elapsedStartRef = useRef(Date.now());
+  const getElapsedSeconds = () => elapsedBaseRef.current + Math.max(0, Math.floor((Date.now() - elapsedStartRef.current) / 1000));
   const { confirm: showConfirm, alert: showAlert } = useDialog();
   const bodyRef = useRef(null);
   const resumeAppliedRef = useRef(false);
@@ -122,7 +137,8 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
     autoSubmitRef.current = false;
     answersRef.current = {};
     setAnswers({});
-    setTimeElapsed(0);
+    elapsedBaseRef.current = 0;
+    elapsedStartRef.current = Date.now();
     setCurrentIndex(0);
     setShowAnalysis(isBrowseMode && !isMockMode);
     let loadedQuestions = [];
@@ -196,32 +212,54 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
     return true;
   };
 
+  // 追问上下文写 localStorage：打字时防抖 300ms，卸载时兜底写入最后一次的值
+  const questionContextTimerRef = useRef(null);
+  const latestQuestionContextRef = useRef(null);
+
   useEffect(() => {
     if (!currentQuestion) return;
-    try {
-      const payload = {
-        questionId: currentQuestion.id,
-        paperTitle: paper?.title || '',
-        index: currentIndex + 1,
-        total: questions.length,
-        category: currentQuestion.category || config?.category || '',
-        subCategory: currentQuestion.sub_category || currentQuestion.subCategory || config?.subCategory || '',
-        content: currentQuestion.content || '',
-        options: Array.isArray(currentQuestion.options) ? currentQuestion.options : [],
-        answer: currentQuestion.answer || '',
-        analysis: currentQuestion.analysis || '',
-        userAnswer: formatAnswerForDisplay(answers[currentQuestion.id], currentQuestion.type),
-        updatedAt: new Date().toISOString(),
-      };
-      localStorage.setItem('openexam_question_context', JSON.stringify(payload));
-    } catch (error) {
-      // ignore
-    }
+    const payload = {
+      questionId: currentQuestion.id,
+      paperTitle: paper?.title || '',
+      index: currentIndex + 1,
+      total: questions.length,
+      category: currentQuestion.category || config?.category || '',
+      subCategory: currentQuestion.sub_category || currentQuestion.subCategory || config?.subCategory || '',
+      content: currentQuestion.content || '',
+      options: Array.isArray(currentQuestion.options) ? currentQuestion.options : [],
+      answer: currentQuestion.answer || '',
+      analysis: currentQuestion.analysis || '',
+      userAnswer: formatAnswerForDisplay(answers[currentQuestion.id], currentQuestion.type),
+      updatedAt: new Date().toISOString(),
+    };
+    latestQuestionContextRef.current = payload;
+    if (questionContextTimerRef.current) clearTimeout(questionContextTimerRef.current);
+    questionContextTimerRef.current = setTimeout(() => {
+      try {
+        localStorage.setItem('openexam_question_context', JSON.stringify(payload));
+      } catch (error) {
+        // ignore
+      }
+      questionContextTimerRef.current = null;
+    }, 300);
+    return () => {
+      if (questionContextTimerRef.current) {
+        clearTimeout(questionContextTimerRef.current);
+        questionContextTimerRef.current = null;
+      }
+    };
   }, [answers, config?.category, config?.subCategory, currentIndex, currentQuestion, paper?.title, questions.length]);
+
+  // 卸载时把最后一份上下文落盘，避免防抖窗口内的修改丢失
+  useEffect(() => () => {
+    if (questionContextTimerRef.current) { clearTimeout(questionContextTimerRef.current); questionContextTimerRef.current = null; }
+    if (latestQuestionContextRef.current) {
+      try { localStorage.setItem('openexam_question_context', JSON.stringify(latestQuestionContextRef.current)); } catch (error) { /* ignore */ }
+    }
+  }, []);
 
   useEffect(() => {
     const t = setInterval(() => {
-      setTimeElapsed((s) => s + 1);
       if (!isMockMode) return;
       setTimeLeft((left) => {
         if (left === null) return left;
@@ -239,7 +277,8 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
     const firstPendingIndex = questions.findIndex(q => !answeredIndexes.has(q.id));
     answersRef.current = restoredAnswers;
     setAnswers(restoredAnswers);
-    setTimeElapsed(Math.max(0, Number(resumeRecord.duration || 0)));
+    elapsedBaseRef.current = Math.max(0, Number(resumeRecord.duration || 0));
+    elapsedStartRef.current = Date.now();
     if (firstPendingIndex >= 0) setCurrentIndex(firstPendingIndex);
     resumeAppliedRef.current = true;
   }, [questions, resumeRecord]);
@@ -308,7 +347,7 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
     return { correctCount, answeredCount, unansweredCount, subjectiveCount, wrongQuestions, reviewOutcomes };
   };
 
-  const persistProgress = async (status, answerMap = answers, elapsed = timeElapsed) => {
+  const persistProgress = async (status, answerMap = answers, elapsed = getElapsedSeconds()) => {
     if (!window.openexam?.db?.savePracticeRecord || !canPersist) return;
     const { correctCount, subjectiveCount } = collectResultStats(answerMap);
     const totalCount = questions.length;
@@ -419,7 +458,7 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
       unanswered: unansweredCount,
       accuracy,
       status: nextStatus,
-      timeElapsed,
+      timeElapsed: getElapsedSeconds(),
       answers: latestAnswers,
       questions,
       config,
@@ -536,33 +575,40 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
     });
   };
 
-  if (!currentQuestion || questions.length === 0) {
-    return <div style={{ display: 'grid', placeItems: 'center', height: '100vh', color: 'var(--muted)', fontSize: 13 }}>加载中…</div>;
-  }
-
-  // 主观题写在纸上，App 里没有可填的内容，进度上按「已完成」算，避免永远差几题
-  const isDoneInApp     = (q) => isSubjectiveType(q.type) || isAnswered(answers[q.id], q.type);
-  const answeredCount   = questions.filter(isDoneInApp).length;
-  const progressPercent = Math.round((answeredCount / questions.length) * 100);
-  const catPalette      = CAT_COLORS[currentQuestion?.category] || CAT_COLORS.default;
-  const timerUrgent = isMockMode && timeLeft !== null && timeLeft <= 300;
-
-  // ── Group questions by category for sidebar ──
-  const grouped = questions.reduce((acc, q, idx) => {
+  // 侧边栏派生数据：用 useMemo 缓存，避免每次渲染重算
+  const grouped = useMemo(() => questions.reduce((acc, q, idx) => {
     const cat = q.category || 'other';
     if (!acc[cat]) acc[cat] = [];
     acc[cat].push({ ...q, _idx: idx });
     return acc;
-  }, {});
+  }, {}), [questions]);
 
-  // ── Per-category stats ──
-  const catStats = Object.entries(grouped).map(([cat, qs]) => ({
+  // 主观题写在纸上，App 里没有可填的内容，进度上按「已完成」算，避免永远差几题
+  const answeredCount = useMemo(
+    () => questions.filter((q) => isSubjectiveType(q.type) || isAnswered(answers[q.id], q.type)).length,
+    [questions, answers],
+  );
+
+  const catStats = useMemo(() => Object.entries(grouped).map(([cat, qs]) => ({
     cat,
     name: CAT_NAMES[cat] || cat,
     total: qs.length,
-    done: qs.filter(q => isSubjectiveType(q.type) || isAnswered(answers[q.id], q.type)).length,
+    done: qs.filter((q) => isSubjectiveType(q.type) || isAnswered(answers[q.id], q.type)).length,
     palette: CAT_COLORS[cat] || CAT_COLORS.default,
-  }));
+  })), [grouped, answers]);
+
+  // 图例标记：题目集合不变时无需重复 some 扫描
+  const hasSubjectiveQuestion = useMemo(() => questions.some((q) => isSubjectiveType(q.type)), [questions]);
+  const hasMissingAnswerQuestion = useMemo(() => questions.some((q) => !hasQuestionAnswer(q)), [questions]);
+  const hasSupplementedAnswerQuestion = useMemo(() => questions.some((q) => isAnswerSupplemented(q) && hasQuestionAnswer(q)), [questions]);
+
+  if (!currentQuestion || questions.length === 0) {
+    return <div style={{ display: 'grid', placeItems: 'center', height: '100vh', color: 'var(--muted)', fontSize: 13 }}>加载中…</div>;
+  }
+
+  const progressPercent = Math.round((answeredCount / questions.length) * 100);
+  const catPalette      = CAT_COLORS[currentQuestion?.category] || CAT_COLORS.default;
+  const timerUrgent = isMockMode && timeLeft !== null && timeLeft <= 300;
 
   // ── Option rendering ──
   const renderOptions = () => (
@@ -707,7 +753,7 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
           {!isReviewMode && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 12px', background: timerUrgent ? 'var(--danger-soft)' : 'var(--accent-soft-bg)', borderRadius: 16, color: timerUrgent ? 'var(--danger)' : 'var(--accent)', fontSize: 13, fontWeight: 700, fontFamily: 'monospace' }}>
               <Ico d={<><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></>} size={13} sw={2} col={timerUrgent ? 'var(--danger)' : 'var(--accent)'} />
-              {isMockMode ? formatTime(timeLeft ?? 0) : formatTime(timeElapsed)}
+              {isMockMode ? formatTime(timeLeft ?? 0) : <ElapsedTimer baseSeconds={elapsedBaseRef.current} startTimestamp={elapsedStartRef.current} format={formatTime} />}
             </div>
           )}
 
@@ -782,7 +828,7 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
             </div>
             <div style={{ marginTop: 7, fontSize: 10, color: 'var(--muted)' }}>
               {isReviewMode ? '随看随停，不用做完，也不用交卷' : (
-                <>{progressPercent}% 已完成 · 用时 <span style={{ color: 'var(--text)', fontWeight: 600, fontFamily: 'monospace' }}>{formatTime(timeElapsed)}</span></>
+                <>{progressPercent}% 已完成 · 用时 <span style={{ color: 'var(--text)', fontWeight: 600, fontFamily: 'monospace' }}><ElapsedTimer baseSeconds={elapsedBaseRef.current} startTimestamp={elapsedStartRef.current} format={formatTime} /></span></>
               )}
             </div>
           </div>
@@ -877,13 +923,13 @@ export default function ExamRoom({ paperId, questions: propQuestions, config, re
                   { label: '已答', border: '1px solid var(--accent-border-soft)', bg: 'var(--accent-soft-bg)' },
                   { label: '当前', border: '2px solid var(--accent)', bg: 'var(--accent)' },
                 ];
-            if (!isReviewMode && questions.some(q => isSubjectiveType(q.type))) {
+            if (!isReviewMode && hasSubjectiveQuestion) {
               legend.push({ label: '主观题（纸面）', border: '1px dashed var(--line)', bg: 'var(--surface)' });
             }
-            if (questions.some(q => !hasQuestionAnswer(q))) {
+            if (hasMissingAnswerQuestion) {
               legend.push({ label: '缺答案', dot: 'var(--warning, #d97706)' });
             }
-            if (questions.some(q => isAnswerSupplemented(q) && hasQuestionAnswer(q))) {
+            if (hasSupplementedAnswerQuestion) {
               legend.push({ label: '答案已补充', dot: 'var(--success, #059669)' });
             }
             if (!legend.length) return null;

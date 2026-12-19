@@ -215,6 +215,7 @@ const DOCUMENT_COLUMNS = [
   ['rule_version', 'TEXT'],
   ['extract_confidence', "TEXT DEFAULT 'medium'"],
   ['needs_review', 'INTEGER NOT NULL DEFAULT 0'],
+  ['is_deleted', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const PARAGRAPH_COLUMNS = [
@@ -403,6 +404,26 @@ function ensureAnswerSchema(db) {
   `);
   db.exec('CREATE INDEX IF NOT EXISTS idx_paper_answers_paper ON paper_answers(paper_id, question_no)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_paper_answer_paragraphs_doc ON paper_answer_paragraphs(answer_doc_id, idx)');
+}
+
+/** 外刊文章（AI 出题）相关表：幂等建表 + 补列，不提升 dataSchemaVersion。 */
+function ensureArticleSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS paper_figures (
+      id TEXT PRIMARY KEY,
+      paper_id TEXT NOT NULL,
+      idx INTEGER NOT NULL DEFAULT 0,
+      width INTEGER DEFAULT 0,
+      height INTEGER DEFAULT 0,
+      page_no INTEGER,
+      data TEXT NOT NULL,
+      created_at TEXT,
+      updated_at TEXT
+    );
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_paper_figures_paper ON paper_figures(paper_id, idx)');
+  try { db.exec("ALTER TABLE paper_documents ADD COLUMN origin TEXT NOT NULL DEFAULT 'paper'"); } catch { /* 已存在 */ }
+  try { db.exec("ALTER TABLE paper_documents ADD COLUMN article_meta TEXT"); } catch { /* 已存在 */ }
 }
 
 const INDEX_SQL = [
@@ -714,4 +735,5 @@ module.exports = {
   countRows,
   ensureQuizSchema,
   ensureAnswerSchema,
+  ensureArticleSchema,
 };

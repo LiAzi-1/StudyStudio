@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ACH_GROUP_LABELS, ICONS, Ico, getAchievementGroupLabel } from '../components/AchievementVisuals.jsx';
 import AchievementTile, { AchievementMedal } from '../components/AchievementTile.jsx';
 import AchievementDialog from '../components/AchievementDialog.jsx';
+import Card from '../components/ui/Card.jsx';
+import Sticker from '../components/Sticker.jsx';
 import { useAchievementUnlock } from '../components/AchievementUnlockCeremony.jsx';
 import { normalizeAchievements } from '../utils/achievementUtils.js';
 
@@ -42,10 +44,10 @@ export default function AchievementCenter({ onBack }) {
     })();
   }, []);
 
-  const achievements = normalizeAchievements(data?.achievements, data || {});
-  const unlockedCount = achievements.filter((item) => item.unlocked).length;
-  const lockedCount = Math.max(0, achievements.length - unlockedCount);
-  const completionRate = achievements.length > 0 ? Math.round((unlockedCount / achievements.length) * 100) : 0;
+  const achievements = useMemo(() => normalizeAchievements(data?.achievements, data || {}), [data?.achievements, data]);
+  const unlockedCount = useMemo(() => achievements.filter((item) => item.unlocked).length, [achievements]);
+  const lockedCount = useMemo(() => Math.max(0, achievements.length - unlockedCount), [achievements.length, unlockedCount]);
+  const completionRate = useMemo(() => (achievements.length > 0 ? Math.round((unlockedCount / achievements.length) * 100) : 0), [achievements.length, unlockedCount]);
 
   const filterCounts = useMemo(() => ({
     all: achievements.length,
@@ -74,12 +76,12 @@ export default function AchievementCenter({ onBack }) {
     };
   }).filter((group) => group.total > 0), [achievements, filteredAchievements]);
 
-  const visibleGroups = groups.filter((group) => group.items.length > 0);
-  const nextUnlock = achievements
+  const visibleGroups = useMemo(() => groups.filter((group) => group.items.length > 0), [groups]);
+  const nextUnlock = useMemo(() => achievements
     .filter((item) => !item.unlocked)
-    .sort((a, b) => (b.progressRatio || 0) - (a.progressRatio || 0))[0] || null;
-  const detailAchievement = achievements.find((item) => item.id === detailAchievementId) || null;
-  const featured = achievements.find((item) => item.unlocked) || nextUnlock || achievements[0] || null;
+    .sort((a, b) => (b.progressRatio || 0) - (a.progressRatio || 0))[0] || null, [achievements]);
+  const detailAchievement = useMemo(() => achievements.find((item) => item.id === detailAchievementId) || null, [achievements, detailAchievementId]);
+  const featured = useMemo(() => achievements.find((item) => item.unlocked) || nextUnlock || achievements[0] || null, [achievements, nextUnlock]);
 
   if (loading) {
     return (
@@ -133,7 +135,14 @@ export default function AchievementCenter({ onBack }) {
 
       <div className="ach-center-body">
         {featured && (
-          <button type="button" className="ach-featured" onClick={() => setDetailAchievementId(featured.id)}>
+          <Card
+            as="button"
+            type="button"
+            padding="lg"
+            interactive
+            className="ach-featured"
+            onClick={() => setDetailAchievementId(featured.id)}
+          >
             <AchievementMedal achievement={featured} size={120} showProgress={!featured.unlocked} />
             <div className="ach-featured-copy">
               <div className="ach-featured-kicker">{featured.unlocked ? '已获得' : '最近冲刺'}</div>
@@ -144,7 +153,8 @@ export default function AchievementCenter({ onBack }) {
                 {nextUnlock && !featured.unlocked ? ` · ${nextUnlock.progressText}` : ''}
               </div>
             </div>
-          </button>
+            <Sticker variant="steps" size={190} shape="photo" tape rotate={6} className="ach-featured-mascot" />
+          </Card>
         )}
 
         {visibleGroups.map((group) => (

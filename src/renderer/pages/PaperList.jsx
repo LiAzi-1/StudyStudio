@@ -4,7 +4,7 @@ import CustomSelect from '../components/CustomSelect.jsx';
 import { buildPaperShareText, copyText } from '../utils/paperShare.js';
 import { buildPaperSubjectIndex, buildSubjectStats } from '../utils/paperSubjects.js';
 import { useDialog } from '../components/DialogProvider.jsx';
-import LuoCat from '../components/LuoCat.jsx';
+import Empty from '../components/ui/Empty.jsx';
 
 // 省份标签数据
 const PAPER_PROVINCE_ALIASES = {
@@ -131,8 +131,24 @@ export default function PaperList({ onOpenPaper, onReviewPaper, initialKeyword =
 
   const normalizedKeyword = String(keyword || '').trim().toLowerCase();
 
+  // 每张试卷的小写搜索文本预计算一次，避免每次输入都重建
+  const paperSearchBlobs = useMemo(() => {
+    const map = new Map();
+    for (const p of trackPapers) {
+      const subject = paperSubject.get(p.id);
+      map.set(p.id, [
+        p.title,
+        p.province,
+        normalizePaperProvince(p.province),
+        subject?.name,
+        String(p.year || ''),
+      ].filter(Boolean).join(' ').toLowerCase());
+    }
+    return map;
+  }, [trackPapers, paperSubject]);
+
   // 筛选试卷
-  const filteredPapers = trackPapers.filter(p => {
+  const filteredPapers = useMemo(() => trackPapers.filter(p => {
     // 年份筛选
     if (selectedYear !== 'all' && p.year !== parseInt(selectedYear)) return false;
     // 学科筛选
@@ -146,18 +162,11 @@ export default function PaperList({ onOpenPaper, onReviewPaper, initialKeyword =
     }
     // 关键词搜索
     if (normalizedKeyword) {
-      const subject = paperSubject.get(p.id);
-      const haystack = [
-        p.title,
-        p.province,
-        normalizePaperProvince(p.province),
-        subject?.name,
-        String(p.year || ''),
-      ].filter(Boolean).join(' ').toLowerCase();
+      const haystack = paperSearchBlobs.get(p.id) || '';
       if (!haystack.includes(normalizedKeyword)) return false;
     }
     return true;
-  });
+  }), [trackPapers, paperSubject, selectedYear, selectedSubject, normalizedKeyword, paperSearchBlobs]);
 
   // 分页
   const totalPages = Math.ceil(filteredPapers.length / PAGE_SIZE);
@@ -401,34 +410,14 @@ export default function PaperList({ onOpenPaper, onReviewPaper, initialKeyword =
 
       {/* 空状态 */}
       {filteredPapers.length === 0 && (
-        <div className="empty-state">
-          <LuoCat size={46} className="luo-cat-empty" />
-          {trackPapers.length === 0 ? (
-            <>
-              <p>暂无内置试卷</p>
-              <button
-                type="button"
-                onClick={() => onGoAIGenerate?.()}
-                style={{
-                  marginTop: 8,
-                  height: 32,
-                  borderRadius: 8,
-                  border: '1px solid var(--accent)',
-                  background: 'var(--accent-soft-bg)',
-                  color: 'var(--accent)',
-                  padding: '0 12px',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  fontWeight: 600,
-                }}
-              >
-                去 AI 出卷
-              </button>
-            </>
-          ) : (
-            <p>暂无符合条件的试卷</p>
-          )}
-        </div>
+        <Empty
+          className="luo-xq-empty"
+          title={trackPapers.length === 0 ? "暂无内置试卷" : "暂无符合条件的试卷"}
+          description={trackPapers.length === 0 ? "去 AI 出题，或用导入功能添加你的试卷。" : "换个筛选条件试试。"}
+          action={trackPapers.length === 0 ? (
+            <button type="button" onClick={() => onGoAIGenerate?.()} className="ui-btn ui-btn--secondary ui-btn--sm">去 AI 出题</button>
+          ) : null}
+        />
       )}
 
       {/* 分页组件 */}

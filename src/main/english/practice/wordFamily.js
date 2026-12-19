@@ -40,6 +40,15 @@ function longestCommonPrefix(left, right) {
   return index;
 }
 
+function longestCommonSuffix(left, right) {
+  const a = String(left || '');
+  const b = String(right || '');
+  const max = Math.min(a.length, b.length);
+  let index = 0;
+  while (index < max && a[a.length - 1 - index] === b[b.length - 1 - index]) index += 1;
+  return index;
+}
+
 function editDistance(left, right) {
   const a = String(left || '');
   const b = String(right || '');
@@ -55,6 +64,63 @@ function editDistance(left, right) {
     }
   }
   return prev[b.length];
+}
+
+/**
+ * 最长公共子序列长度（LCS）——对齐参考项目 ai-aug-edu 的「拼写相似」算法。
+ * 与编辑距离不同，LCS 只奖励「保序的相同字符」，对换位/漏字母的形近词召回更稳。
+ * 早停：当剩余可匹配长度已不可能超过当前最优时提前退出。
+ */
+function lcsLength(left, right) {
+  const a = String(left == null ? '' : left).toLowerCase();
+  const b = String(right == null ? '' : right).toLowerCase();
+  const n = a.length;
+  const m = b.length;
+  if (!n || !m) return 0;
+  // 单行 DP，dp[j] 表示 a 前 i 个字符与 b 前 j 个字符的 LCS 长度
+  let prev = new Array(m + 1).fill(0);
+  for (let i = 1; i <= n; i += 1) {
+    const cur = new Array(m + 1).fill(0);
+    const ca = a[i - 1];
+    for (let j = 1; j <= m; j += 1) {
+      cur[j] = ca === b[j - 1]
+        ? prev[j - 1] + 1
+        : Math.max(prev[j], cur[j - 1]);
+    }
+    prev = cur;
+  }
+  return prev[m];
+}
+
+/** 拼写相似度 = 2*LCS / (lenA+lenB)，取值 0~1。 */
+function spellingScore(left, right) {
+  const a = String(left == null ? '' : left).toLowerCase();
+  const b = String(right == null ? '' : right).toLowerCase();
+  if (!a || !b) return 0;
+  const lcs = lcsLength(a, b);
+  return (2 * lcs) / (a.length + b.length);
+}
+
+/**
+ * 拼写相似判定（对齐参考项目）：阈值 ≥ 3/4，用整数比较避免浮点误差：
+ * 2*LCS/(lenA+lenB) ≥ 3/4  ⇔  8*LCS ≥ 3*(lenA+lenB)。
+ * 额外要求两词长度接近（差 ≤ 较长词的 1/3），避免短词被长词的高 LCS 误判。
+ */
+function isSpellingSimilar(left, right) {
+  const a = String(left == null ? '' : left).toLowerCase();
+  const b = String(right == null ? '' : right).toLowerCase();
+  if (!a || !b || a === b) return false;
+  if (a.length < 3 || b.length < 3) return false;
+  const total = a.length + b.length;
+  if (Math.abs(a.length - b.length) * 3 > Math.max(a.length, b.length)) return false;
+  const lcs = lcsLength(a, b);
+  if (8 * lcs < 3 * total) return false;
+  // 词形边界锚点：真正的形近词多在词首或词尾共享 ≥3 个连续字母（合计）。
+  // 用于剔除「只在中间巧合撞上同一片段」的假形近，例如 abandon / bandwagon：
+  // 二者词首不同、词尾仅共享 2 个字母，却因中间都有 band 使 LCS 恰好压到 3/4 阈值。
+  // 代价：极少数纯换位词（如 form / from）会被漏召回，属于可接受取舍。
+  if (longestCommonPrefix(a, b) + longestCommonSuffix(a, b) < 3) return false;
+  return true;
 }
 
 // 同族判定：共享词基至少 4 个字母，且占短词 70% 以上
@@ -136,14 +202,45 @@ function guessPos(word) {
   return '';
 }
 
+/**
+ * 判断 word 是否是 base 的「规则词形变化」（复数 / 三单 / 过去式 / 过去分词 / 现在分词）。
+ * 命中返回中文标签，否则返回空串。只认规则变形，避免把派生词（abstract→abstraction）误判。
+ */
+function inflectionOf(base, word) {
+  const b = normalizeWord(base);
+  const w = normalizeWord(word);
+  if (!b || !w || b === w) return '';
+  if (b.length < 3 || w.length <= b.length || w.length - b.length > 3) return '';
+  const verbLike = guessPos(b) === 'v.';
+  // 现在分词：base+ing；仅当中心词像动词时，才认「去 e 加 ing」（make→making）
+  if (w === `${b}ing`) return '现在分词';
+  if (verbLike && b.endsWith('e') && w === `${b.slice(0, -1)}ing`) return '现在分词';
+  // 过去式 / 过去分词：base+ed；辅音+y → ied；仅当中心词像动词时才认「+d」（use→used）
+  if (w === `${b}ed`) return '过去式/过去分词';
+  if (b.endsWith('y') && w === `${b.slice(0, -1)}ied`) return '过去式/过去分词';
+  if (verbLike && b.endsWith('e') && w === `${b}d`) return '过去式/过去分词';
+  // 复数 / 第三人称单数：base+s / +es；辅音+y → ies
+  if (w === `${b}s`) return '复数/三单';
+  if (w === `${b}es`) return '复数/三单';
+  if (b.endsWith('y') && w === `${b.slice(0, -1)}ies`) return '复数/三单';
+  // 不规则复数：wife→wives / leaf→leaves
+  if (b.endsWith('fe') && w === `${b.slice(0, -2)}ves`) return '复数/三单';
+  if (b.endsWith('f') && w === `${b.slice(0, -1)}ves`) return '复数/三单';
+  return '';
+}
+
 module.exports = {
   normalizeWord,
   isSingleWord,
   longestCommonPrefix,
   editDistance,
+  lcsLength,
+  spellingScore,
+  isSpellingSimilar,
   relateWords,
   isSameFamily,
   isConfusable,
   familyScore,
   guessPos,
+  inflectionOf,
 };

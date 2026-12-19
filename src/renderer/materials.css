@@ -224,7 +224,7 @@
   border: 1px solid var(--m-border);
   border-radius: 9px;
 }
-.materials-row-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.materials-row-actions { display: flex; align-items: center; gap: 8px; row-gap: 8px; flex-wrap: wrap; flex: none; }
 .materials-ready { color: #1c7a45; font-size: 12px; font-weight: 600; }
 .materials-row-progress {
   height: 4px;

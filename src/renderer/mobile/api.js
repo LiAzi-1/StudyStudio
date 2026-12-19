@@ -8,36 +8,9 @@ export function normalizeBase(value) {
   return base.replace(/\/+$/, '');
 }
 
-function safeOrigin(url) {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return '';
-  }
-}
-
 export function getBase() {
   try {
-    // 显式 ?base= 参数优先：本地预览等跨来源场景用它把请求指向电脑端网关
-    if (typeof window !== 'undefined' && window.location && window.location.search) {
-      const param = new URLSearchParams(window.location.search).get('base');
-      if (param) {
-        const explicit = normalizeBase(param);
-        if (explicit) {
-          localStorage.setItem(BASE_KEY, explicit);
-          return explicit;
-        }
-      }
-    }
-    const stored = normalizeBase(localStorage.getItem(BASE_KEY) || '');
-    if (!stored) return '';
-    // 浏览器经 http(s) 打开页面时：若存储的电脑地址与当前页面不同源（如旧配对遗留的 IP/端口），
-    // 直接忽略、改用同源请求，避免跨源导致 "Failed to fetch"。
-    if (typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)) {
-      const storedOrigin = safeOrigin(stored);
-      if (storedOrigin && storedOrigin !== window.location.origin) return '';
-    }
-    return stored;
+    return normalizeBase(localStorage.getItem(BASE_KEY) || '');
   } catch {
     return '';
   }
@@ -119,11 +92,6 @@ async function request(path, { method = 'GET', body } = {}) {
 }
 
 export const api = {
-  // 平板复用桌面页面：把桌面 IPC 方法透传到互通层，返回与桌面同形
-  desktopInvoke: (method, payload = {}) => request('/api/v1/desktop/invoke', {
-    method: 'POST',
-    body: { method, payload: payload && typeof payload === 'object' ? payload : {} },
-  }),
   ping: () => request('/api/v1/ping'),
   pair: (code) => request('/api/v1/pair', { method: 'POST', body: { code } }),
   decks: () => request('/api/v1/decks'),
@@ -133,16 +101,11 @@ export const api = {
     if (category) params.set('category', category);
     if (options.tag) params.set('tag', options.tag);
     if (options.starred) params.set('starred', 'true');
-    if (options.extensions) params.set('extensions', options.extensions);
     return request(`/api/v1/cards?${params.toString()}`);
   },
   tags: () => request('/api/v1/tags'),
   categoryStats: () => request('/api/v1/category-stats'),
   englishWrongCards: () => request('/api/v1/english/wrong-cards'),
-  englishWrongReset: (cardId) => request('/api/v1/english/wrong-cards/reset', {
-    method: 'POST',
-    body: { cardId },
-  }),
   englishPapers: () => request('/api/v1/english/papers'),
   englishPaper: (id) => request(`/api/v1/english/papers/${encodeURIComponent(id)}`),
   quizStart: (payload = {}) => request('/api/v1/quiz/start', { method: 'POST', body: payload }),
@@ -186,14 +149,6 @@ export const api = {
     body: payload,
   }),
   relations: (id) => request(`/api/v1/cards/${encodeURIComponent(id)}/relations`),
-  enrichRelations: (id, force = false) => request(`/api/v1/cards/${encodeURIComponent(id)}/relations/enrich`, {
-    method: 'POST',
-    body: { force },
-  }),
-  promoteExtension: (id) => request(`/api/v1/cards/${encodeURIComponent(id)}/extension/promote`, {
-    method: 'POST',
-    body: {},
-  }),
   cardNote: (id) => request(`/api/v1/cards/${encodeURIComponent(id)}/note`),
   saveCardNote: (id, note) => request(`/api/v1/cards/${encodeURIComponent(id)}/note`, {
     method: 'PUT',

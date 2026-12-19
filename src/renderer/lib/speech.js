@@ -2,8 +2,12 @@
 // 失败时降级到浏览器内置 speechSynthesis。供单词卡、小测、写作逐句朗读共用。
 
 let currentAudio = null;
+// 朗读请求序号：每次 stopSpeaking / 新请求都自增，await 返回后若已过期则丢弃，
+// 避免并发朗读时后发先至、两段音频叠加播放
+let speakToken = 0;
 
 export function stopSpeaking() {
+  speakToken += 1;
   if (currentAudio) {
     try { currentAudio.pause(); currentAudio.currentTime = 0; } catch { /* 忽略 */ }
     currentAudio = null;
@@ -30,8 +34,11 @@ export async function speakText(text, { onEnd } = {}) {
     return null;
   }
   stopSpeaking();
+  const token = ++speakToken;
   try {
     const response = await window.openexam?.english?.speech?.speak?.({ text: content });
+    // 期间又发起了新的朗读（或已停止），本次结果作废，避免叠音
+    if (token !== speakToken) return null;
     const data = response?.ok === false ? null : (response?.data ?? response);
     if (data && data.dataUrl) {
       const audio = new Audio(data.dataUrl);

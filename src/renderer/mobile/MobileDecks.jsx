@@ -1034,11 +1034,11 @@ export default function MobileDecks({ onQuiz }) {
                   </section>
                 ) : null}
 
-                <RecommendPanel cardId={card.id} />
+                <RecommendPanel cardId={card.id} card={card} />
 
                 {Array.isArray(card.acceptedAnswers) && card.acceptedAnswers.length ? (
                   <section className="t-decks-section t-decks-rowinfo">
-                    <div className="t-decks-rowlabel">近义表达</div>
+                    <div className="t-decks-rowlabel">近义表达（参考）</div>
                     <div className="t-decks-rowbody">
                       {card.acceptedAnswers.map((answer, index) => (
                         <span className="t-chip" key={`${answer}-${index}`}>{answer}</span>

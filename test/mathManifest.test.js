@@ -20,7 +20,7 @@ function readManifest() {
 test('math 引擎已加入白名单与注册表', () => {
   assert.equal(manifest.ENGINE_IDS.includes('math'), true);
   assert.equal(manifest.ENGINE_IDS.length, 6);
-  assert.equal(manifest.ANALYSIS_VERSION, 2);
+  assert.equal(manifest.ANALYSIS_VERSION, 3);
   const source = fs.readFileSync(path.join(ROOT, 'src', 'main', 'plugins', 'index.js'), 'utf8');
   assert.match(source, /math:\s*require\('\.\/engines\/math\.js'\)/);
 });

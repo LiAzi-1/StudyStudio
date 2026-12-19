@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
+import { expressionUsesWord } from '../pages/paper/collocationSplit.js';
 
 export const DEFAULT_KEYMAP = {
   next: { key: 'Enter', shift: false, ctrl: false, alt: false },
@@ -205,7 +206,7 @@ export function RelationTree({ cardId }) {
                       className="m-tree-item"
                       key={`${branch.type}-${item.text}`}
                       onClick={() => (item.isExtension ? promote(item) : null)}
-                      title={item.isExtension ? '拓展词：点击加入学习队列' : ''}
+                      title={[item.isExtension ? '拓展词：点击加入学习队列' : '', item.note].filter(Boolean).join(' · ')}
                     >
                       {item.text}
                       {item.gloss ? <em>{item.gloss}</em> : null}
@@ -332,7 +333,7 @@ export function RatingOverride({ cardId }) {
     </div>
   );
 }
-export function RecommendPanel({ cardId }) {
+export function RecommendPanel({ cardId, card }) {
   const [items, setItems] = useState([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -418,6 +419,49 @@ export function RecommendPanel({ cardId }) {
     }
   };
 
+  const word = String(card?.displayEn || card?.focusEn || '').trim();
+  // 按「是否用到目标词」拆成「搭配·用法」（含目标词）与「近义·同义」（替换目标词），与桌面端/编辑器同规则
+  const collocItems = items.filter((item) => expressionUsesWord(word, item.en));
+  const synonymItems = items.filter((item) => !expressionUsesWord(word, item.en));
+
+  const renderItem = (item) => (
+    <div className="m-rec-item" key={item.id}>
+      {editingId === item.id ? (
+        <div className="m-rec-edit">
+          <input
+            className="m-extra-input"
+            value={draft.en}
+            onChange={(event) => setDraft({ ...draft, en: event.target.value })}
+            placeholder="英文表达"
+          />
+          <input
+            className="m-extra-input"
+            value={draft.zh}
+            onChange={(event) => setDraft({ ...draft, zh: event.target.value })}
+            placeholder="中文注释"
+          />
+          <div className="m-extra-actions">
+            <button type="button" className="m-extra-btn" disabled={busy} onClick={saveEdit}>保存</button>
+            <button type="button" className="m-extra-btn" onClick={() => setEditingId('')}>取消</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="m-rec-main">
+            <span className="m-rec-en">{item.en}</span>
+            {item.zh ? <span className="m-rec-zh">{item.zh}</span> : null}
+          </div>
+          {item.status === 'confirmed' ? <span className="m-rec-badge">已确认</span> : null}
+          {item.status !== 'confirmed' ? (
+            <button type="button" className="m-extra-btn" disabled={busy} onClick={() => confirm(item)}>确认</button>
+          ) : null}
+          <button type="button" className="m-extra-btn" disabled={busy} onClick={() => startEdit(item)}>改</button>
+          <button type="button" className="m-extra-btn" disabled={busy} onClick={() => remove(item)}>删</button>
+        </>
+      )}
+    </div>
+  );
+
   return (
     <div className="m-extra">
       <ExtraHead
@@ -428,45 +472,19 @@ export function RecommendPanel({ cardId }) {
         disabled={!cardId}
       />
       {message ? <div className="m-extra-note">{message}</div> : null}
-      <div className="m-rec-list">
-        {items.length ? items.map((item) => (
-          <div className="m-rec-item" key={item.id}>
-            {editingId === item.id ? (
-              <div className="m-rec-edit">
-                <input
-                  className="m-extra-input"
-                  value={draft.en}
-                  onChange={(event) => setDraft({ ...draft, en: event.target.value })}
-                  placeholder="英文表达"
-                />
-                <input
-                  className="m-extra-input"
-                  value={draft.zh}
-                  onChange={(event) => setDraft({ ...draft, zh: event.target.value })}
-                  placeholder="中文注释"
-                />
-                <div className="m-extra-actions">
-                  <button type="button" className="m-extra-btn" disabled={busy} onClick={saveEdit}>保存</button>
-                  <button type="button" className="m-extra-btn" onClick={() => setEditingId('')}>取消</button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="m-rec-main">
-                  <span className="m-rec-en">{item.en}</span>
-                  {item.zh ? <span className="m-rec-zh">{item.zh}</span> : null}
-                </div>
-                {item.status === 'confirmed' ? <span className="m-rec-badge">已确认</span> : null}
-                {item.status !== 'confirmed' ? (
-                  <button type="button" className="m-extra-btn" disabled={busy} onClick={() => confirm(item)}>确认</button>
-                ) : null}
-                <button type="button" className="m-extra-btn" disabled={busy} onClick={() => startEdit(item)}>改</button>
-                <button type="button" className="m-extra-btn" disabled={busy} onClick={() => remove(item)}>删</button>
-              </>
-            )}
-          </div>
-        )) : <div className="m-extra-note">暂无推荐表达，可点「生成推荐」</div>}
-      </div>
+      {collocItems.length ? (
+        <>
+          <div className="m-rec-grouplabel">搭配 · 用法</div>
+          <div className="m-rec-list">{collocItems.map(renderItem)}</div>
+        </>
+      ) : null}
+      {synonymItems.length ? (
+        <>
+          <div className="m-rec-grouplabel">近义 · 同义</div>
+          <div className="m-rec-list">{synonymItems.map(renderItem)}</div>
+        </>
+      ) : null}
+      {!items.length ? <div className="m-extra-note">暂无推荐表达，可点「生成推荐」</div> : null}
     </div>
   );
 }

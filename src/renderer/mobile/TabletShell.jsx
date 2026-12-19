@@ -20,7 +20,7 @@ const TABS = [
   { key: 'today', label: '今日', phase: 'today' },
   { key: 'learn', label: '学习中心', phase: 'home' },
   { key: 'practice', label: '题库练习', phase: 'papers' },
-  { key: 'ai', label: 'AI出卷', phase: 'aiGen' },
+  { key: 'ai', label: 'AI出题', phase: 'aiGen' },
   { key: 'growth', label: '我的成长', phase: 'growth' },
 ];
 

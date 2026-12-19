@@ -15,6 +15,15 @@ function paperApi() {
   return window.openexam?.translationReview?.paper;
 }
 
+// 词典例句清洗（与卡片例句区一致）：修多余空格、标点前空格、被拆开的词、首字母大写
+function cleanDictSentence(text) {
+  let s = String(text || "").replace(/\s+/g, " ").trim();
+  s = s.replace(/\b([a-z]{2,})\s(ing|ed|es|ly|er|est|ions?|ations?|ments?|ness|ful|ous)\b/gi, (m, a, b) => ((a + b).length <= 14 ? a + b : m));
+  s = s.replace(/\s+([.,;:!?%’'"])/g, "$1");
+  if (s) s = s[0].toUpperCase() + s.slice(1);
+  return s;
+}
+
 export default function ExampleList({ cardId, onJump }) {
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
@@ -50,7 +59,7 @@ export default function ExampleList({ cardId, onJump }) {
           {!items.length ? <span className="tw-muted">暂无更多例句</span> : null}
           {items.map((item) => (
             <div key={item.id} className="tw-example-item">
-              <p className="tw-sentence-en">{item.text}</p>
+              <p className="tw-sentence-en">{cleanDictSentence(item.text)}</p>
               <ExampleProvenance
                 source={item.sourceLabel}
                 status={item.provenanceStatus}

@@ -88,7 +88,9 @@ test('REQ-CALC-008 三组合法定性组合结论与轨迹一致', () => {
       },
     });
     assert.equal(out.ok, true, `${item.change}/${item.hold}：${out.errors.join('；')}`);
-    assert.equal(out.steps.length, 5);
+    assert.ok(out.steps.length >= 6, `步数 ${out.steps.length}`);
+    assert.ok(out.steps.filter((step) => step.diagram).length >= 5);
+    assert.ok(out.steps[out.steps.length - 1].title.includes('结论'));
     assert.ok(out.scenarioLabel.includes(item.keyword), out.scenarioLabel);
     assert.ok(out.summary.some((line) => line.includes('结论')), out.summary.join('；'));
   });

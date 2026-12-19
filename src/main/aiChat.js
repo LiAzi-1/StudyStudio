@@ -232,7 +232,9 @@ ${diagram.slice(0, 4000)}`;
   const lastUser = [...(Array.isArray(messages) ? messages : [])]
     .reverse()
     .find((message) => message?.role === 'user' || message?.type === 'user');
-  if (wantsKnowledgeSummaryOnly(userMessageText(lastUser))) {
+  const userText = userMessageText(lastUser);
+  // 用户要的是「讲义 / 图文讲解」时，不能套用「只要知识点总结」的硬范围（那会把例题、变式、分步讲解都砍掉）
+  if (wantsKnowledgeSummaryOnly(userText) && !LECTURE_INTENT_RE.test(userText)) {
     system += `\n\n${SUMMARY_ONLY_SCOPE_PROMPT}`;
   }
   return { system, citations: subjectBlock.citations || [], images: subjectBlock.images || [] };
@@ -455,7 +457,12 @@ function repairFigureUrls(subjectId, text) {
   });
 }
 
-function finishResult({ result, citations, route, subjectId }) {
+// 判定「像图形 / 建模 / 图像分析题」的关键词：仅用于「当前科目缺少可用工作台插件」时给出原因提示，不改变主流程
+const WORKBENCH_INTENT_RE = /电路|电机|相量|传递函数|伯德|奈氏|奈奎斯特|根轨迹|阶跃响应|零极点|方框图|信号流图|自动控制原理|等值电路|单线图|画[^。\n]{0,6}图|相频|幅频/;
+// 用户明确要「讲义 / 图文讲解」的意图：此时不套用「只要知识点总结」的硬范围约束
+const LECTURE_INTENT_RE = /讲义|讲稿|图文讲解|图文讲义|知识点讲义|串讲|把?这?道?题?(整理|讲|写)成[^。\n]{0,6}(讲义|课)/;
+
+function finishResult({ result, citations, route, subjectId, messages }) {
   const parsed = assistantAgent.parseAssistantReply(result?.content || '');
   const cited = validateCitations(parsed.reply || '', citations || []);
   const content = repairFigureUrls(subjectId, cited.content);
@@ -496,6 +503,28 @@ function finishResult({ result, citations, route, subjectId }) {
     const target = subjectId || action.subjectId;
     action = { ...action, content: repairFigureUrls(target, action.content) };
   }
+  // 触发原因提示（后端兜底）：本轮没有产出工作台动作，但用户这轮问的像图形 / 建模 / 图像分析题，
+  // 而当前科目又没有可用的工作台插件时，直接告诉用户原因与解决办法，避免「为什么没打开工作台」的困惑。
+  if (!action && !actionError && subjectId) {
+    try {
+      const lastUser = Array.isArray(messages)
+        ? [...messages].reverse().find((message) => String(message?.role || 'user') === 'user')
+        : null;
+      const text = userMessageText(lastUser || {});
+      if (WORKBENCH_INTENT_RE.test(text) && /(画|绘制|求|分析|判断|设计|求解|计算|相角|稳定)/.test(text)) {
+        const available = require('./plugins/index.js').forSubject(subjectId)?.plugins || [];
+        const hasWorkbench = available.some((plugin) => {
+          const modes = Array.isArray(plugin.entry?.modes)
+            ? plugin.entry.modes
+            : [(plugin.kind || 'analysis') === 'practice' ? 'tab' : 'workbench'];
+          return modes.includes('workbench') && (plugin.engines || []).length > 0;
+        });
+        if (!hasWorkbench) {
+          actionError = '这道题像是需要「AI 工作台」读图 / 建模 / 图像分析的题，但当前科目还没有可用的解题插件，所以没能自动打开工作台。可到「插件管理」启用对应的绘图插件，并确认它已绑定到本会话的科目。';
+        }
+      }
+    } catch { /* 提示失败不影响主流程 */ }
+  }
   return {
     success: Boolean(result?.success),
     content,
@@ -517,7 +546,7 @@ async function chat({ settings, database, messages, images, subjectId, sessionId
   const route = resolveUnifiedRoute(settings, hasImages);
   const payload = buildMessages({ messages, images: allImages, questionContext });
   const result = await aiService.chat(route.settings, payload, { system, maxTokens: 8192 });
-  return finishResult({ result, citations, route, subjectId });
+  return finishResult({ result, citations, route, subjectId, messages });
 }
 
 async function chatStream({ settings, database, messages, images, subjectId, sessionId, questionContext, diagramContext, onDelta, signal }) {
@@ -532,7 +561,7 @@ async function chatStream({ settings, database, messages, images, subjectId, ses
     signal,
     onDelta: (delta) => { try { onDelta?.(delta); } catch { /* 忽略 */ } },
   });
-  return finishResult({ result, citations, route, subjectId });
+  return finishResult({ result, citations, route, subjectId, messages });
 }
 
 module.exports = {

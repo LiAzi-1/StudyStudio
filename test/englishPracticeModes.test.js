@@ -114,3 +114,20 @@ test('自测：判断题错误项不与原句相似', () => {
     }
   }
 });
+
+test('语音听写改造：判断题不再把近义答案当作正确陈述（近义不算对）', () => {
+  const focus = 'Recent years have witnessed + 名词';
+  const acceptedAnswers = ['an increasing number of', 'a growing number of'];
+  // 无论种子如何，判为「对」时陈述必须是原词本身，绝不能是近义答案
+  for (let index = 0; index < 40; index += 1) {
+    const question = buildTrueFalse({
+      root: { cardId: 'c1', focusEn: focus, acceptedAnswers },
+      seed: index,
+    });
+    assert.equal(question.kind, 'quiz_tf');
+    if (question.tfIsTrue === 1) {
+      assert.equal(question.statement, focus, `index ${index}`);
+      assert.ok(!acceptedAnswers.includes(question.statement));
+    }
+  }
+});

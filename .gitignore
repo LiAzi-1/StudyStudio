@@ -67,3 +67,25 @@ tmp-*.js
 tmp-*.json
 mobile-redesign.html
 tablet-redesign.html
+
+# 本地临时截图 / 构建残留 / 插件打包缓存（2026-12 清理）
+tmp-shots/
+.tmp/
+.plugin-build/
+src/renderer/.xqcheck/
+shots/
+tmp_imgproc/
+tmp-wm/
+growth-header-tuner.html
+
+# 本地临时截图 / 排查证据 / 构建备份（2026-12 发布清理，不入仓库）
+.build-backups/
+优化证据/
+删除证据/
+同步证据/
+/*.png
+docs/*.png
+test_scrape.py
+scripts/_tmp_*/
+.tmp
+学习复习-布局效果图.html
