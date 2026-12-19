@@ -39,16 +39,6 @@ const DATA = {
   ],
   plugins: [
     {
-      id: "english-learning",
-      name: "英语学习插件",
-      short: "英",
-      version: "0.2.0",
-      minAppVersion: "0.8.1",
-      repo: "https://github.com/LiAzi-1/studystudio-plugin-english-learning",
-      desc: "把考点词组整理成默写卡片，按 FSRS 安排复习；支持真题卷结构化阅读、长难句解析与英译中练习。",
-      tags: ["英语", "默写", "FSRS"],
-    },
-    {
       id: "circuit-diagram",
       name: "电路图绘制",
       short: "电",

@@ -291,6 +291,14 @@ a:hover { text-decoration: underline; }
 }
 .eng-card h3 { margin: 0 0 8px; font-size: 16.5px; letter-spacing: -0.01em; }
 .eng-card p { margin: 0; font-size: 14px; color: var(--ink-soft); }
+.eng-download {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md);
+  padding: 18px 22px; margin-bottom: 22px;
+}
+.eng-download-info strong { font-size: 15px; }
+.eng-download-info p { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-soft); }
+.eng-download-info code { background: var(--paper-alt); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
 
 /* 更新日志 */
 .changelog { display: flex; flex-direction: column; gap: 0; border-left: 2px solid var(--line); margin-left: 6px; }
