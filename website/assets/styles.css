@@ -226,6 +226,26 @@ a:hover { text-decoration: underline; }
 .tag { font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: var(--radius-pill); padding: 2px 9px; }
 .plugin-link { font-size: 13.5px; font-weight: 600; }
 
+/* 功能总览 */
+.feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.feature-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+}
+.feature-card h3 { margin: 0 0 6px; font-size: 15px; letter-spacing: -0.01em; }
+.feature-card h3::before {
+  content: "";
+  display: inline-block;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+.feature-card p { margin: 0; font-size: 13.5px; color: var(--ink-soft); }
+
 /* 插件机制要点 */
 .plugin-points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 26px; }
 .point-card {
@@ -245,6 +265,18 @@ a:hover { text-decoration: underline; }
   vertical-align: 2px;
 }
 .point-card p { margin: 0; font-size: 13.5px; color: var(--ink-soft); }
+
+/* 英语学习插件 */
+.eng-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.eng-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  padding: 20px 22px;
+}
+.eng-card h3 { margin: 0 0 8px; font-size: 16.5px; letter-spacing: -0.01em; }
+.eng-card p { margin: 0; font-size: 14px; color: var(--ink-soft); }
 
 /* 更新日志 */
 .changelog { display: flex; flex-direction: column; gap: 0; border-left: 2px solid var(--line); margin-left: 6px; }
@@ -283,6 +315,8 @@ a:hover { text-decoration: underline; }
   .download-list { grid-template-columns: 1fr 1fr; }
   .plugin-grid { grid-template-columns: 1fr; }
   .plugin-points { grid-template-columns: 1fr; }
+  .feature-grid { grid-template-columns: repeat(2, 1fr); }
+  .eng-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 640px) {
@@ -290,10 +324,11 @@ a:hover { text-decoration: underline; }
   .topbar-inner { height: 56px; }
   .nav { gap: 2px; }
   .nav a { padding: 6px 9px; font-size: 13px; }
-  .nav a:nth-child(3) { display: none; }
+  .nav a:nth-child(5) { display: none; }
   .hero h1 { font-size: 30px; }
   .lede { font-size: 15.5px; }
   .download-list { grid-template-columns: 1fr; }
+  .feature-grid { grid-template-columns: 1fr; }
   .section { padding: 48px 0; }
   .btn { padding: 11px 18px; }
   .hero-actions .btn { flex: 1 1 auto; justify-content: center; }

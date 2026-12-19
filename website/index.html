@@ -24,9 +24,10 @@
         <span class="brand-name">StudyStudio</span>
       </a>
       <nav class="nav" aria-label="主导航">
+        <a href="#features">功能</a>
         <a href="#plugins">学科插件</a>
+        <a href="#english">英语学习</a>
         <a href="#download">下载</a>
-        <a href="#changelog">更新日志</a>
         <a href="https://github.com/LiAzi-1/StudyStudio" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
@@ -38,7 +39,7 @@
         <div class="hero-copy">
           <p class="eyebrow"><span class="dot"></span>本地优先 · GPL-3.0 开源</p>
           <h1>把应试复习收进<br class="only-wide" />一张安静的工作台</h1>
-          <p class="lede">科目、题库、错题、笔记、复习与 AI 助教集中在一处，按应试节奏组织日常备考。学科插件按科目扩展解题能力：把题目转成结构化中间结果，由本地代码做确定性计算，模型只负责讲解——数值可信、过程可核对。</p>
+          <p class="lede">科目、题库、错题、笔记、复习与 AI 助教集中在一处，按应试节奏组织日常备考。学科解题插件按科目扩展确定性求解，英语学习插件覆盖背词、跟打与复习——数值可信、过程可核对。</p>
           <div class="hero-actions">
             <a class="btn btn-primary" id="primary-download" href="#" download>
               <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -79,11 +80,34 @@
       </div>
     </section>
 
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>功能总览</h2>
+          <p class="section-note">从练题、复盘到成长记录，应试学习闭环所需的工具都在这一个应用里，全部数据本地优先。</p>
+        </div>
+        <div class="feature-grid">
+          <div class="feature-card"><h3>今日计划</h3><p>每日一练、复习提醒与推荐任务，打开就知道今天练什么。</p></div>
+          <div class="feature-card"><h3>题库练习</h3><p>按科目与知识分类专项刷题，支持整卷考场模式与答题卡。</p></div>
+          <div class="feature-card"><h3>试卷导入</h3><p>PDF 试卷与资料解析入库，自动按目录整理，导入即可练习。</p></div>
+          <div class="feature-card"><h3>AI 出题</h3><p>按考试风格生成阅读理解等题型，附答案与解析。</p></div>
+          <div class="feature-card"><h3>错题本</h3><p>错题自动归档，按分类重做、追溯来源。</p></div>
+          <div class="feature-card"><h3>学习中心</h3><p>刷题量、正确率、科目分布与知识图谱总览。</p></div>
+          <div class="feature-card"><h3>笔记与思维导图</h3><p>图文笔记围绕知识点与题目整理，方便复盘。</p></div>
+          <div class="feature-card"><h3>AI 助教</h3><p>多模型接入，支持截图识图与分步讲解对话。</p></div>
+          <div class="feature-card"><h3>分析报告</h3><p>练习记录汇总为可视化报告，可导出分享。</p></div>
+          <div class="feature-card"><h3>我的成长</h3><p>练习曲线、连续打卡与成就记录。</p></div>
+          <div class="feature-card"><h3>移动端互通</h3><p>手机 / 平板经局域网或组网工具直连，练习两端同步。</p></div>
+          <div class="feature-card"><h3>本地优先</h3><p>学习数据存本机，主题与多模型均可在设置中自由调整。</p></div>
+        </div>
+      </div>
+    </section>
+
     <section class="section section-alt" id="plugins">
       <div class="wrap">
         <div class="section-head">
-          <h2>学科插件</h2>
-          <p class="section-note">每个插件对应一门课程，在应用内「设置 → 学科插件」选择 GitHub 仓库即可一键安装、在线检查更新。插件数据独立存放、可单独启停；解题只做结构化识别与本地计算，不替你猜答案。</p>
+          <h2>学科解题插件</h2>
+          <p class="section-note">四个学科插件按需安装：把对应科目的题目转成结构化图形，由本地代码完成计算。在应用内「设置 → 学科插件」选择 GitHub 仓库即可一键安装、在线检查更新。</p>
         </div>
         <div id="plugin-grid" class="plugin-grid"><!-- 由 app.js 渲染 --></div>
         <div class="plugin-points">
@@ -96,14 +120,41 @@
             <p>插件数据与学习数据分离，插件根目录可重新指定，并支持双端同步。</p>
           </div>
           <div class="point-card">
-            <h3>确定性解题</h3>
+            <h3>确定性求解</h3>
             <p>插件只做结构化识别与本地计算，讲解交给模型，数值可核对、过程可复现。</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="download">
+    <section class="section" id="english">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>英语学习插件</h2>
+          <p class="section-note">应用内置的英语专项插件，围绕「读 → 跟打 → 测 → 复习」闭环设计：作文模板逐句跟打、单词按记忆规律滚动复习、浮窗查词不打断节奏，练习记录全部本地留存。</p>
+        </div>
+        <div class="eng-grid">
+          <div class="eng-card">
+            <h3>写作跟打练习</h3>
+            <p>内置作文模板与金句素材，句子带主题词替换位。阅读 / 跟打 / 逐句练习三种模式：直接敲英文、打错标红、已填主题词高亮；每句可一键朗读通顺整句，长难句按整词换行不串行。</p>
+          </div>
+          <div class="eng-card">
+            <h3>单词记忆训练</h3>
+            <p>学习与复习双循环：学习按跟打次数从低到高优先练薄弱词，复习处理到期词与错词。默写、拼写、跟打、小测四种模板；小测提示分级——首字母预填、逐格填充、退格回退，卡住也能自己走完。</p>
+          </div>
+          <div class="eng-card">
+            <h3>词典与浮窗</h3>
+            <p>内置离线词典，一键补全音标 / 词性 / 释义；AI 翻译例句生成中文提示。单词浮窗支持联网释义，并与词典浮窗协同显示，查词不打断练习。</p>
+          </div>
+          <div class="eng-card">
+            <h3>阅读理解出题</h3>
+            <p>按考试阅读理解风格用 AI 生成四选一题，附答案与解析，与阅读模块共用同一套 AI 配置，出题风格可调。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="download">
       <div class="wrap">
         <div class="section-head">
           <h2>下载</h2>
