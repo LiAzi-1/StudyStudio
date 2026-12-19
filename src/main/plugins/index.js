@@ -112,6 +112,12 @@ function initForTest({ database = null, userDataRoot = '', builtinRoot = '', plu
 function bundledSourceRoot() {
   if (ctx.builtinRoot) return ctx.builtinRoot;
   if (process.env.OPENEXAM_PLUGINS_ROOT) return process.env.OPENEXAM_PLUGINS_ROOT;
+  // 打包后随包模板由 electron-builder extraResources 落到 resources/plugins
+  try {
+    if (ctx.app?.isPackaged && process.resourcesPath) {
+      return path.join(process.resourcesPath, 'plugins');
+    }
+  } catch { /* 忽略，回落开发目录 */ }
   return path.join(__dirname, '..', '..', '..', 'plugins');
 }
 
@@ -1470,6 +1476,52 @@ function seedBundled({ confirm = false } = {}) {
   return result;
 }
 
+/**
+ * 启动时确保某个随包内置插件已部署到插件根：缺失且未被删除时从随包模板补齐。
+ * 只补缺失目录，绝不覆盖已有数据；返回结果，不抛错。
+ */
+function ensureBundledPlugin(id) {
+  const key = String(id || '').trim();
+  if (!key) return { success: false, error: '缺少插件 id' };
+  try {
+    const target = path.join(pluginRoot(), key);
+    if (fs.existsSync(path.join(target, MANIFEST_FILE))) {
+      return { success: true, seeded: [], skipped: [{ id: key, reason: 'exists' }] };
+    }
+    const deleted = readDeleted();
+    if (deleted[key]) {
+      return { success: true, seeded: [], skipped: [{ id: key, reason: 'deleted' }] };
+    }
+    const result = seedBundledPlugins({
+      bundledRoot: bundledSourceRoot(),
+      pluginRoot: pluginRoot(),
+      deleted,
+      confirm: true,
+    });
+    const seeded = (result.seeded || []).filter((item) => item.id === key);
+    if (seeded.length) {
+      const state = readState();
+      const importedAt = new Date().toISOString();
+      seeded.forEach((item) => {
+        state.registry[item.id] = {
+          ...(state.registry[item.id] || {}),
+          origin: 'bundled',
+          installedVersion: item.version,
+          deletedAt: null,
+          importedAt: state.registry[item.id]?.importedAt || importedAt,
+        };
+      });
+      writeState(state);
+    }
+    if (result.success === false && !seeded.length) {
+      return { success: false, error: result.message || '安装内置插件失败', skipped: result.skipped };
+    }
+    return { success: true, seeded, skipped: result.skipped };
+  } catch (error) {
+    return { success: false, error: error && error.message ? error.message : String(error) };
+  }
+}
+
 function bundledStatus() {
   const bundled = listBundled(bundledSourceRoot());
   const { entries } = scanAll();
@@ -2345,6 +2397,7 @@ module.exports = {
   purgeDeletedRecord,
   restoreDeletedRecord,
   seedBundled,
+  ensureBundledPlugin,
   bundledStatus,
   updateBundled,
   repoList,

@@ -301,6 +301,19 @@ app.whenReady().then(() => {
     getRoot: () => analysisPlugins.pluginRoot(),
   });
 
+  // 首次运行：确保内置英语学习插件已部署到插件根（web/plugin.js + 离线词典），
+  // 之后启动只在缺失且未被删除时补齐，绝不覆盖已有用户数据。
+  try {
+    const ensured = analysisPlugins.ensureBundledPlugin("english-learning");
+    if (ensured && ensured.seeded && ensured.seeded.length) {
+      console.log("[Plugins] 已安装内置插件：" + ensured.seeded.map((item) => item.id).join(", "));
+    } else if (ensured && ensured.success === false) {
+      console.warn("[Plugins] 内置插件自动安装失败：" + (ensured.error || ""));
+    }
+  } catch (error) {
+    console.warn("[Plugins] 内置插件自动安装异常：" + (error && error.message ? error.message : error));
+  }
+
   // 数据回收站：模板 / 旧库空表 / 插件删除记录统一走这里，保留 30 天或同类最近 5 条
   dataTrash.init({
     stateFile: path.join(analysisPlugins.pluginRoot(), ".studystudio", "data-trash.json"),

@@ -1,6 +1,6 @@
 {
   "name": "studystudio",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -138,6 +138,16 @@
     ],
     "electronUpdaterCompatibility": ">=2.16",
     "extraResources": [
+      {
+        "from": "plugins",
+        "to": "plugins",
+        "filter": [
+          "**/*",
+          "!**/*.db",
+          "!**/*.db-wal",
+          "!**/*.db-shm"
+        ]
+      },
       {
         "from": "data/question-assets",
         "to": "question-assets",
