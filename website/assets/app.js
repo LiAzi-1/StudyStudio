@@ -5,11 +5,19 @@ const APP_REPO = "https://github.com/LiAzi-1/StudyStudio";
 const DATA = {
   releases: [
     {
+      version: "0.8.0",
+      date: "2026-12-19",
+      size: 159940939,
+      file: "StudyStudio-0.8.0-win-x64.exe",
+      latest: true,
+      notes: "英语插件升级为外置插件，新增外刊 AI 出题、学习诊断、记忆树词网与移动端。",
+    },
+    {
       version: "0.7.8",
       date: "2026-12-11",
       size: 156324823,
       file: "StudyStudio-0.7.8-win-x64.exe",
-      latest: true,
+      latest: false,
       notes: "英语插件联网释义、浮窗协同与小测提示体验。",
     },
     {
@@ -64,6 +72,17 @@ const DATA = {
     },
   ],
   changelog: [
+    {
+      version: "0.8.0",
+      date: "2026-12-19",
+      summary: "英语学习插件升级为外置插件，新增外刊 AI 出题、学习诊断、记忆树词网与移动端。",
+      items: [
+        "外置插件体系：plugin:// 运行时加载插件前端、插件 SDK 与独立打包",
+        "外刊文章 AI 出题、阅读 AI 讲评、学习诊断报告、错词诊断与词库 AI 批处理",
+        "记忆树离线词网、权威词根词缀、内置四六级考研词库",
+        "移动端英语学习中心与学习页、搭配/近义拆分、写作资料导入",
+      ],
+    },
     {
       version: "0.7.8",
       date: "2026-12-11",
